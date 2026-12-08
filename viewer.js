@@ -50,7 +50,7 @@ const setBookmark = () => {
   }
 
   bookInfo.data.bookmark = page;
-  document.querySelector("#goToBookmark").innerHTML = `Go to bookmark (p. ${page})`;
+  document.querySelector("#goToBookmark").textContent = `Go to bookmark (p. ${page})`;
 }
 
 const goToBookmarkPDF = () => {
@@ -222,7 +222,7 @@ const onSocketMessage = (msg) => {
       bookInfo = data;
       console.log("Got book info:");
       console.log(bookInfo);
-      document.querySelector("#goToBookmark").innerHTML = `Go to bookmark (p. ${bookInfo.data.bookmark})`;
+      document.querySelector("#goToBookmark").textContent = `Go to bookmark (p. ${bookInfo.data.bookmark})`;
       break;
     default:
       console.log("Unknown message:", data);

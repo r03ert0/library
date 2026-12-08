@@ -5,9 +5,144 @@
 const fs = require('fs');
 const bookInfo = require('./book_info.js');
 const querystring = require('querystring');
-const request = require('request');
-const bent = require('bent');
-const getBuffer = bent('buffer');
+const http = require('http');
+const https = require('https');
+const dns = require('dns').promises;
+const net = require('net');
+const {pipeline, Transform} = require('stream');
+const db = require('./db.js');
+
+const MAX_REDIRECTS = 5;
+const MAX_BODY_BYTES = 1024 * 1024 * 1024; // 1 GB
+const REQUEST_TIMEOUT_MS = 30000;
+
+// Address ranges the server must never fetch from (loopback, private,
+// link-local, unspecified, and similar non-public ranges)
+const blockedAddresses = new net.BlockList();
+for (const [addr, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16],
+  ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4]
+]) {
+  blockedAddresses.addSubnet(addr, bits, "ipv4");
+}
+for (const [addr, bits] of [
+  ["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8]
+]) {
+  blockedAddresses.addSubnet(addr, bits, "ipv6");
+}
+
+const isBlockedAddress = (address) => {
+  if (net.isIPv4(address)) {
+    return blockedAddresses.check(address, "ipv4");
+  }
+  const mapped = address.toLowerCase().match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) {
+    return blockedAddresses.check(mapped[1], "ipv4");
+  }
+
+  return blockedAddresses.check(address, "ipv6");
+};
+
+/**
+ * Resolve a hostname and refuse non-public addresses
+ * @param {string} hostname Host name or IP literal
+ * @returns {object} The validated {address, family}
+ */
+const resolvePublicAddress = async (hostname) => {
+  const host = hostname.replace(/^\[|\]$/g, "");
+  const list = net.isIP(host) ? [{address: host, family: net.isIP(host)}] : await dns.lookup(host, {all: true});
+  if (!list.length || list.some(({address}) => isBlockedAddress(address))) {
+    throw new Error(`Blocked address for host ${hostname}`);
+  }
+
+  return list[0];
+};
+
+/**
+ * GET a http(s) url without letting the server reach internal addresses.
+ * The address checked is the one connected to (no second DNS lookup), and
+ * every redirect is checked again.
+ * @param {string} urlString Remote url
+ * @param {number} redirects Redirects already followed
+ * @returns {Promise<http.IncomingMessage>} Response with status 200
+ */
+const safeGet = async (urlString, redirects = 0) => {
+  const url = new URL(urlString);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`Protocol not allowed: ${url.protocol}`);
+  }
+  const {address, family} = await resolvePublicAddress(url.hostname);
+  const lib = url.protocol === "https:" ? https : http;
+
+  const res = await new Promise((resolve, reject) => {
+    const req = lib.get(url, {
+      lookup: (host, opts, cb) => (opts && opts.all ? cb(null, [{address, family}]) : cb(null, address, family)),
+      timeout: REQUEST_TIMEOUT_MS
+    }, resolve);
+    req.on("timeout", () => req.destroy(new Error("Request timeout")));
+    req.on("error", reject);
+  });
+
+  if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+    res.resume();
+    if (redirects >= MAX_REDIRECTS) {
+      throw new Error("Too many redirects");
+    }
+
+    return safeGet(new URL(res.headers.location, url).href, redirects + 1);
+  }
+  if (res.statusCode !== 200) {
+    res.resume();
+    throw new Error(`Remote server answered ${res.statusCode}`);
+  }
+
+  return res;
+};
+
+// Only these paths are served to browsers. Everything else (key.pem, app.js,
+// package.json, .git, my_book_*, node_modules internals...) answers 404.
+const ALLOWED_FILES = new Set([
+  "/", "/index.html", "/list.html", "/viewer.html",
+  "/index.js", "/list.js", "/viewer.js", "/books_vr.js", "/room.js", "/planes.js",
+  "/move.js", "/teleport.js", "/tractor.js", "/ARButton.js",
+  "/style.css", "/viewer.css"
+]);
+const ALLOWED_DIRS = [
+  "/assets/", "/viewer-pdf/", "/viewer-epub/", "/viewer-djvu/",
+  "/node_modules/three/build/", "/node_modules/three/examples/jsm/"
+];
+
+/**
+ * Check a request path against the allowlist
+ * @param {string} pathname Raw (still percent-encoded) path of the request
+ * @returns {boolean} true if the browser may fetch it
+ */
+const isAllowedPath = (pathname) => {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch(err) {
+    return false;
+  }
+  // after one decoding no '%' (double encoding), backslash, NUL, empty,
+  // '.' or '..' segment may remain
+  if (decoded.includes("%") || decoded.includes("\\") || decoded.includes("\0") || decoded[0] !== "/") {
+    return false;
+  }
+  if (decoded !== "/" && decoded.split("/").slice(1, -1).some((seg) => seg === "" || seg === "." || seg === "..")) {
+    return false;
+  }
+  if (decoded.endsWith("/.") || decoded.endsWith("/..")) {
+    return false;
+  }
+  if (ALLOWED_FILES.has(decoded)) {
+    return true;
+  }
+
+  // a file inside an allowed folder (no directory listings)
+  return !decoded.endsWith("/") && ALLOWED_DIRS.some((dir) => decoded.startsWith(dir));
+};
 
 const importBooks = (req, res) => {
   // const booksCSV = fs.readFileSync('my_book_titles.tsv').toString();
@@ -17,123 +152,285 @@ const importBooks = (req, res) => {
   // });
 };
 
+// Error with an HTTP status, answered to the client as is
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// Answer with a short plain text body, or cut the connection if the headers are gone
+const fail = (res, status, message) => {
+  if (res.headersSent || res.writableEnded) {
+    res.destroy();
+
+    return;
+  }
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'text/plain');
+  res.end(message);
+};
+
+const sendJSON = (res, statusCode, body) => {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(body));
+};
+
+// Transform stream that fails when more than `max` bytes go through
+const limitBytes = (max) => {
+  let size = 0;
+
+  return new Transform({
+    transform(chunk, encoding, callback) {
+      size += chunk.length;
+      callback(size > max ? new Error("Remote file too large") : null, chunk);
+    }
+  });
+};
+
 const queryAllBooks = async (req, res) => {
   console.log("queryAllBooks");
   const { headers, method, url } = req;
   const result = await bookInfo.queryAllBooks();
   const resBody = { headers, method, url, body: result };
-  res.statusCode = 200;
-  res.setHeader('Content-Type', 'application/json');
-  res.write(JSON.stringify(resBody));
-  res.end();
+  sendJSON(res, 200, resBody);
 };
 
-const getBookData = async (query) => {
-  const params = querystring.parse(query);
-  let data, stat;
-
-  if(params.path) {
-    try {
-      data = fs.readFileSync(unescape(params.path));
-      stat = fs.statSync(unescape(params.path));
-    } catch(err) {
-      throw new Error(err);
-    }
-  }
-
-  if(params.url) {
-    try {
-      const url = unescape(params.url);
-      data = await getBuffer(url);
-      stat = {size: data.length};
-    } catch(err) {
-      throw new Error(err);
-    }
-  }
-
-  return {data, stat};
+const CONTENT_TYPES = {
+  pdf: 'application/pdf',
+  djvu: 'image/vnd.djvu',
+  epub: 'application/epub+zip'
 };
 
-const servePDF = async (req, res) => {
-  console.log("Format: pdf");
+// Query values are strings, unless a parameter is repeated
+const asString = (value) => (typeof value === "string" ? value : undefined);
+
+/**
+ * Parse a Range header against a file size
+ * @param {string} header Value of the Range header
+ * @param {number} size File size in bytes
+ * @returns {object|null} null: serve everything; {start, end}: partial content
+ * @throws {HttpError} 416 if the range is invalid or cannot be satisfied
+ */
+const parseRange = (header, size) => {
+  if (!header || !header.startsWith("bytes=")) {
+    return null;
+  }
+  const spec = header.slice(6).trim();
+  if (spec.includes(",")) {
+    return null; // multiple ranges: answer with the whole file
+  }
+  const match = spec.match(/^(\d*)-(\d*)$/);
+  if (!match || (match[1] === "" && match[2] === "")) {
+    throw new HttpError(416, "Invalid range");
+  }
+  let start, end;
+  if (match[1] === "") {
+    // suffix: the last N bytes
+    const n = Number(match[2]);
+    start = Math.max(size - n, 0);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] === "" ? size - 1 : Math.min(Number(match[2]), size - 1);
+  }
+  if (size === 0 || start >= size || start > end || !Number.isSafeInteger(start)) {
+    throw new HttpError(416, "Range not satisfiable");
+  }
+
+  return {start, end};
+};
+
+// Serve a local file, with Range support
+const serveFile = async (req, res, file, type) => {
+  let stat;
   try {
-    const {data, stat} = await getBookData(req._parsedUrl.query);
-    res.setHeader('Content-Length', stat.size);
-    res.setHeader('Content-Type', 'application/pdf');
-    res.write(data);
-    res.end();
+    stat = await fs.promises.stat(file);
   } catch(err) {
-    throw new Error(err);
+    throw new HttpError(404, "Book unavailable");
   }
+  if (!stat.isFile()) {
+    throw new HttpError(404, "Book unavailable");
+  }
+  const lastModified = stat.mtime.toUTCString();
+  res.setHeader('Content-Type', type);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Last-Modified', lastModified);
+
+  let range = null;
+  if (!req.headers["if-range"] || req.headers["if-range"] === lastModified) {
+    try {
+      range = parseRange(req.headers.range, stat.size);
+    } catch(err) {
+      res.setHeader('Content-Range', `bytes */${stat.size}`);
+      throw err;
+    }
+  }
+  const start = range ? range.start : 0;
+  const end = range ? range.end : stat.size - 1;
+  const length = stat.size ? end - start + 1 : 0;
+
+  res.statusCode = range ? 206 : 200;
+  res.setHeader('Content-Length', length);
+  if (range) {
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+  }
+  if (req.method === "HEAD" || length === 0) {
+    res.end();
+
+    return;
+  }
+
+  const stream = fs.createReadStream(file, {start, end});
+  await new Promise((resolve, reject) => {
+    stream.once('open', resolve);
+    stream.once('error', reject);
+  }).catch(() => {
+    throw new HttpError(404, "Book unavailable");
+  });
+  // pipeline closes the file if the client goes away
+  pipeline(stream, res, (err) => {
+    if (err) {
+      console.log("serveFile:", err.message);
+    }
+  });
 };
 
-const serveDJVU = async (req, res) => {
-  console.log("Format: djvu");
-  const {data, stat} = await getBookData(req._parsedUrl.query);
-  res.setHeader('Content-Length', stat.size);
-  res.setHeader('Content-Type', 'image/vnd.djvu');
-  res.write(data);
-  res.end();
-};
+// Stream a remote book (no Range support: always the whole body)
+const serveRemote = async (req, res, url, type) => {
+  let remote;
+  try {
+    remote = await safeGet(url);
+  } catch(err) {
+    console.log("serveRemote:", err.message);
+    throw new HttpError(404, "Book unavailable");
+  }
+  const length = Number(remote.headers["content-length"]);
+  if (length > MAX_BODY_BYTES) {
+    remote.destroy();
+    throw new HttpError(404, "Book unavailable");
+  }
+  res.statusCode = 200;
+  res.setHeader('Content-Type', type);
+  if (remote.headers["content-length"] && !remote.headers["content-encoding"]) {
+    res.setHeader('Content-Length', length);
+  }
+  if (req.method === "HEAD") {
+    remote.destroy();
+    res.end();
 
-const serveEPUB = async (req, res) => {
-  console.log("Format: epub");
-  const {data, stat} = await getBookData(req._parsedUrl.query);
-  res.setHeader('Content-Length', stat.size);
-  res.setHeader('Content-Type', 'application/epub+zip');
-  res.write(data);
-  res.end();
+    return;
+  }
+  pipeline(remote, limitBytes(MAX_BODY_BYTES), res, (err) => {
+    if (err) {
+      console.log("serveRemote:", err.message);
+    }
+  });
 };
 
 const serveBook = async (req, res) => {
   console.log("Serving book");
   const params = querystring.parse(req._parsedUrl.query);
-  console.log(req._parsedUrl.query);
-  console.log(params);
+  const bookPath = asString(params.path);
+  const bookUrl = asString(params.url);
+  const source = bookPath || bookUrl;
+  if (!source) {
+    throw new HttpError(404, "Book unavailable");
+  }
+  const type = CONTENT_TYPES[source.split(".").pop()];
+  if (!type) {
+    throw new HttpError(400, "Unknown book format");
+  }
 
-  let ext;
-  if (params.path) {
-    ext = params.path.split(".").pop();
+  if (bookPath) {
+    const file = unescape(bookPath);
+    // only serve files that are registered in the database
+    const record = await db.findOne({path: file});
+    if (!record) {
+      throw new HttpError(404, "Book unavailable");
+    }
+    await serveFile(req, res, file, type);
+  } else {
+    await serveRemote(req, res, unescape(bookUrl), type);
   }
-  if (params.url) {
-    ext = params.url.split(".").pop();
-  }
-
-  switch (ext) {
-    case "pdf":
-      try {
-        await servePDF(req, res);
-      } catch(err) {
-        throw new Error(err);
-      }
-      break;
-    case "djvu":
-      await serveDJVU(req, res);
-      break;
-    case "epub":
-      await serveEPUB(req, res);
-      break;
-    default:
-      throw new Error(`ERROR. Unknown book format: ${ext}`);
-  }
-  res.end();
 };
 
 const serveImage = async (req, res) => {
   const params = querystring.parse(req._parsedUrl.query);
-  const url = unescape(params.path);
-  request.get(url).pipe(res);
-}
+  try {
+    const remote = await safeGet(unescape(asString(params.path)));
+    if (remote.headers["content-type"]) {
+      res.setHeader("Content-Type", remote.headers["content-type"]);
+    }
+    pipeline(remote, limitBytes(MAX_BODY_BYTES), res, (err) => {
+      if (err) {
+        console.log("serveImage:", err.message);
+      }
+    });
+  } catch(err) {
+    console.log("serveImage:", err.message);
+    fail(res, 400, "Image unavailable");
+  }
+};
+
+const readJSONBody = (req) => new Promise((resolve, reject) => {
+  const data = [];
+  let size = 0;
+  req.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > 1024 * 1024) {
+      reject(new HttpError(413, "Body too large"));
+    } else {
+      data.push(chunk);
+    }
+  });
+  req.on('end', () => {
+    try {
+      resolve(JSON.parse(Buffer.concat(data)));
+    } catch(err) {
+      reject(err);
+    }
+  });
+  req.on('error', reject);
+});
+
+// POST /?mode=remove with a JSON body {path} or {url}
 const removeBook = async (req, res) => {
   console.log("removeBook");
-  const params = querystring.parse(req._parsedUrl.query);
-  const result = await bookInfo.removeBook({path: params.path, url: params.url});
-  console.log(`  ${params.path} | ${params.url}`);
-  const resBody = { body: result };
-  res.statusCode = 200;
-  res.setHeader('Content-Type', 'application/json');
-  res.write(JSON.stringify(resBody));
-  res.end();
+  let book;
+  try {
+    book = await readJSONBody(req);
+  } catch(err) {
+    return fail(res, err.status || 400, err.status ? err.message : "Invalid JSON body");
+  }
+  const path = book && typeof book.path === "string" ? book.path : undefined;
+  const url = book && typeof book.url === "string" ? book.url : undefined;
+  if (!path && !url) {
+    return sendJSON(res, 400, {error: "No path nor url provided"});
+  }
+  const result = await bookInfo.removeBook({path, url});
+  console.log(`  ${path} | ${url}`);
+
+  return sendJSON(res, 200, {body: result});
+};
+
+// POST / with a JSON body: the book to add or update
+const updateBook = async (req, res) => {
+  let book;
+  try {
+    book = await readJSONBody(req);
+  } catch(err) {
+    return fail(res, err.status || 400, err.status ? err.message : "Invalid JSON body");
+  }
+  if (!book || typeof book !== "object" || (typeof book.path !== "string" && typeof book.url !== "string")) {
+    return sendJSON(res, 400, {error: "No path nor url provided"});
+  }
+  const result = await bookInfo.updateBook(book);
+  console.log(result);
+
+  return sendJSON(res, 200, {body: result});
 };
 
 const methodGet = async (req, res, next) => {
@@ -141,13 +438,11 @@ const methodGet = async (req, res, next) => {
   if (params.books) {
     await queryAllBooks(req, res);
   } else if (params.mode && params.mode === "read") {
-    try {
-      await serveBook(req, res);
-    } catch(err) {
-      throw new Error(err);
-    }
-  } else if (params.mode && params.mode === "remove") {
-    await removeBook(req, res);
+    await serveBook(req, res);
+  } else if (params.mode === "remove") {
+    res.statusCode = 405;
+    res.setHeader('Allow', 'POST');
+    res.end("Use POST to remove a book");
   } else if (params.mode && params.mode === "image") {
     await serveImage(req, res);
   } else {
@@ -156,34 +451,30 @@ const methodGet = async (req, res, next) => {
 };
 
 const methodPost = async (req, res, next) => {
-  const data = [];
-  req.on('data', (chunk) => {
-    data.push(chunk);
-  });
-  req.on('end', async () => {
-    var buffer = Buffer.concat(data);
-    try {
-      const book = JSON.parse(buffer);
-      const result = await bookInfo.updateBook(book);
-      console.log(result);
-    } catch(err) {
-      console.log(err);
-    }
-  });
+  const params = querystring.parse(req._parsedUrl.query);
+  if (params.mode === "remove") {
+    return removeBook(req, res);
+  }
 
-  next();
+  return updateBook(req, res);
 };
 
 module.exports = async (req, res, next) => {
-  if (req.method === "GET") {
-    try {
-      await methodGet(req, res, next);
-    } catch(err) {
-      throw new Error(err);
+  try {
+    const pathname = (req.url || "").split("?")[0];
+    if (!isAllowedPath(pathname)) {
+      return fail(res, 404, "Not found");
     }
-  } else if (req.method === "POST") {
-    methodPost(req, res, next);
-  } else {
-    return next();
+    if (req.method === "GET" || req.method === "HEAD") {
+      await methodGet(req, res, next);
+    } else if (req.method === "POST") {
+      await methodPost(req, res, next);
+    } else {
+      return next();
+    }
+  } catch(err) {
+    // never let a rejection escape: answer the request
+    console.log("library error:", err && err.message);
+    fail(res, err && err.status ? err.status : 500, err && err.status ? err.message : "Internal server error");
   }
 };

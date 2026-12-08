@@ -1,4 +1,4 @@
-import { GLTFLoader } from 'https://unpkg.com/three@0.136.0/examples/jsm/loaders/GLTFLoader.js?module';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 export const addRoom = async ({scene, usePassthrough }) => {
   // room

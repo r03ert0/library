@@ -15,7 +15,7 @@
     "bent": "^7.3.12",
     "finalhandler": "^1.1.2",
     "live-server": "github:r03ert0/live-server",
-    "monk": "^7.3.4",
+    "mongodb": "^7.10.0",
     "pdfjs-dist": "^2.10.377",
     "request": "^2.88.2",
     "serve-index": "^1.9.1",

@@ -2,9 +2,7 @@
 // server-side code
 
 const axios = require('axios');
-const monk = require('monk');
-const MONGO_DB = '127.0.0.1:27017/library';
-const db = monk(MONGO_DB);
+const db = require('./db.js');
 
 /**
  * Parse data from Google Books API
@@ -45,14 +43,14 @@ const getBookInfoFromDB = async (query) => {
   const info = await new Promise((resolve, reject) => {
 
     if (query.path) {
-      db.get("library").findOne({path: unescape(query.path)})
+      db.findOne({path: unescape(query.path)})
         .then((res) => {
           resolve(res);
         });
     }
 
     if (query.url) {
-      db.get("library").findOne({url: unescape(query.url)})
+      db.findOne({url: unescape(query.url)})
         .then((res) => {
           resolve(res);
         });
@@ -64,7 +62,7 @@ const getBookInfoFromDB = async (query) => {
   /*
   if (query.isbn) {
     info = await new Promise((resolve, reject) => {
-      db.get("library").findOne({industryIdentifiers: {
+      db.findOne({industryIdentifiers: {
         $elemMatch: {
           identifier: `${query.isbn}`
         }
@@ -74,7 +72,7 @@ const getBookInfoFromDB = async (query) => {
     });
   } else if (query.title) {
     info = await new Promise((resolve, reject) => {
-      db.get("library").findOne({title: {
+      db.findOne({title: {
         $regex: new RegExp(query.title, "i")
       }}).then((res) => {
         resolve(res);
@@ -118,7 +116,7 @@ const getBookInfoFromGoogle = async (query) => {
  * @returns {void}
  */
 const addBookToDB = (book) => new Promise((resolve, reject) => {
-  db.get("library").insert(book)
+  db.insert(book)
     .then(resolve);
 });
 
@@ -192,8 +190,9 @@ const importBooks = async (list) => {
  */
 const queryAllBooks = async () => {
   const books = await new Promise((resolve, reject) => {
-    db.get("library").find()
-      .then((res) => { resolve(res); });
+    db.find()
+      .then((res) => { resolve(res); })
+      .catch(reject);
   });
 
   for (const book of books) {
@@ -210,7 +209,7 @@ const queryAllBooks = async () => {
  */
 const updateBook = (book) => new Promise((resolve, reject) => {
   if (!book.path && !book.url) {
-    reject(new Error("ERROR: No path provided"));
+    return reject(new Error("ERROR: No path provided"));
   }
 
   const query = {
@@ -243,8 +242,9 @@ const updateBook = (book) => new Promise((resolve, reject) => {
   console.log(query);
   console.log(update);
 
-  db.get("library").update(query, update, {upsert: true, replaceOne: true})
-    .then(resolve);
+  db.update(query, update, {upsert: true})
+    .then(resolve)
+    .catch(reject);
 });
 
 /**
@@ -255,7 +255,7 @@ const updateBook = (book) => new Promise((resolve, reject) => {
 const removeBook = (book) => new Promise((resolve, reject) => {
   console.log("removeBook");
   if (!book.path && !book.url) {
-    reject(new Error("ERROR: No path nor url provided"));
+    return reject(new Error("ERROR: No path nor url provided"));
   }
 
   const query = {
@@ -265,11 +265,12 @@ const removeBook = (book) => new Promise((resolve, reject) => {
     ]
   };
 
-  db.get("library").remove(query)
+  db.remove(query)
     .then((res) => {
       console.log("remove", res);
       resolve(res);
-    });
+    })
+    .catch(reject);
 });
 
 module.exports = {

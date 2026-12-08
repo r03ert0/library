@@ -4,6 +4,19 @@
 let books;
 let bookcaseEl;
 
+// Create an element with text content (never parsed as HTML) and attributes
+const _el = (tag, text, attrs = {}) => {
+    const el = document.createElement(tag);
+    if (text !== undefined) {
+        el.textContent = text;
+    }
+    for (const [key, value] of Object.entries(attrs)) {
+        el.setAttribute(key, value);
+    }
+
+    return el;
+};
+
 const openBook = (path, url) => {
     let bookUrl;
     if (path) {
@@ -21,18 +34,17 @@ const openBook = (path, url) => {
 const _displayQueryPanel = (el, title, authors, path, url) => {
     const queryEl = document.createElement("div");
     queryEl.classList.add("query");
-    queryEl.innerHTML = `
-  <b>Path</b><br />
-  <span>${path}</span><br />
-  <b>URL</b><br />
-  <span>${url}</span><br />
-  <b>Title</b><br />
-  <input id="title" type="text" value="${title}" /><br />
-  <b>Authors</b><br />
-  <input id="authors" type="text" value="${
-  (typeof (authors)==="string")?authors:authors.join(", ")
-}" />
-  `;
+    const authorsText = (typeof (authors) === "string") ? authors : authors.join(", ");
+    const titleInput = _el("input", undefined, { id: "title", type: "text" });
+    titleInput.value = title;
+    const authorsInput = _el("input", undefined, { id: "authors", type: "text" });
+    authorsInput.value = authorsText;
+    queryEl.append(
+        _el("b", "Path"), _el("br"), _el("span", path), _el("br"),
+        _el("b", "URL"), _el("br"), _el("span", url), _el("br"),
+        _el("b", "Title"), _el("br"), titleInput, _el("br"),
+        _el("b", "Authors"), _el("br"), authorsInput
+    );
     const queryButton = document.createElement("button");
     queryButton.innerHTML = "Query";
     queryButton.addEventListener("click", () => {
@@ -52,19 +64,24 @@ const _displayBookQueryResult = (el, json, path, url) => {
 
     for (const [i, item] of json.items.entries()) {
         // industryIdentifiers: item.volumeInfo.industryIdentifiers,
-        contentDiv.innerHTML += `
-      <div style="border: thin solid grey;margin:10px;padding:10px;background:white">
-        <input type="radio" name="update" value="${i}"/>
-        <label for="${i}">
-          <img style="vertical-align: top; border: thin solid grey" src="${item.volumeInfo.imageLinks?item.volumeInfo.imageLinks.thumbnail:""}" />
-          <div style="display:inline-block">
-            <b>${item.volumeInfo.title}.</b><br />
-            ${item.volumeInfo.authors}<br />
-            (${item.volumeInfo.pageCount} pages)
-          </div>
-        </label>
-      </div>
-    `;
+        const volumeInfo = item.volumeInfo;
+        const wrapper = _el("div", undefined, { style: "border: thin solid grey;margin:10px;padding:10px;background:white" });
+        const label = _el("label", undefined, { for: `${i}` });
+        const info = _el("div", undefined, { style: "display:inline-block" });
+        info.append(
+            _el("b", `${volumeInfo.title}.`), _el("br"),
+            document.createTextNode(`${volumeInfo.authors}`), _el("br"),
+            document.createTextNode(`(${volumeInfo.pageCount} pages)`)
+        );
+        label.append(
+            _el("img", undefined, {
+                style: "vertical-align: top; border: thin solid grey",
+                src: volumeInfo.imageLinks ? volumeInfo.imageLinks.thumbnail : ""
+            }),
+            info
+        );
+        wrapper.append(_el("input", undefined, { type: "radio", name: "update", value: `${i}` }), label);
+        contentDiv.appendChild(wrapper);
     }
     contentDiv.querySelector("input[name=update").checked = true;
 
@@ -135,13 +152,11 @@ const removeBook = async({ path, url }) => {
         return;
     }
 
-    let fetchUrl;
-    if (path) {
-        fetchUrl = location.protocol + "//" + location.host + location.pathname + `?mode=remove&path=${escape(path)}`;
-    } else if (url) {
-        fetchUrl = location.protocol + "//" + location.host + location.pathname + `?mode=remove&url=${escape(url)}`;
-    }
-    const res = await fetch(fetchUrl);
+    const res = await fetch(location.protocol + "//" + location.host + location.pathname + "?mode=remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(path ? { path } : { url })
+    });
     console.log(res);
 };
 
@@ -249,24 +264,24 @@ const displayBooks = (order, filter) => {
             el.classList.add("incomplete");
         }
 
-        el.innerHTML = book.thumbnail ?
-            `<div class="img-div"><img src="${book.thumbnail.replace("http:", "https:")}" /></div>` :
-            `<div class="img-div"></div>`;
+        const imgDiv = _el("div", undefined, { class: "img-div" });
+        if (book.thumbnail) {
+            imgDiv.appendChild(_el("img", undefined, { src: book.thumbnail.replace("http:", "https:") }));
+        }
+        el.appendChild(imgDiv);
 
-        el.innerHTML += `<h2>${i+1}. ${book.title}</h2>`;
+        el.appendChild(_el("h2", `${i+1}. ${book.title}`));
 
         if (book.authors) {
-            el.innerHTML += (typeof book.authors === 'object') ?
-                `<p>${book.authors.join(", ")}</p>` :
-                `<p>${book.authors}</p>`;
+            el.appendChild(_el("p", (typeof book.authors === 'object') ? book.authors.join(", ") : book.authors));
         }
 
         if (book.path) {
-            el.innerHTML += `<p class="path">Path: ${book.path}</p>`;
+            el.appendChild(_el("p", `Path: ${book.path}`, { class: "path" }));
         }
 
         if (book.url) {
-            el.innerHTML += `<p class="path">URL: ${book.url}</p>`;
+            el.appendChild(_el("p", `URL: ${book.url}`, { class: "path" }));
         }
 
         _addButton(el, "Open", () => { openBook(book.path, book.url); });
@@ -279,7 +294,7 @@ const displayBooks = (order, filter) => {
 
 const queryAllBooks = async() => {
     const params = document.location.search.substring(1);
-    const url = location.host + "?" + [params, "books=true"].join("&");
+    const url = location.protocol + "//" + location.host + location.pathname + "?" + [params, "books=true"].join("&");
     const res = await fetch(url);
     const result = await res.json();
     books = result.body;

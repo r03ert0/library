@@ -35,20 +35,20 @@ const raycaster = new Raycaster();
 export let selectedBook = null;
 
 let ws = null;
-const callStack = [];
+const callStack = {};
 
 const randomString = () => Math.random().toString(16)
   .slice(2);
 
-const monk = (fn, args) => new Promise((resolve) => {
+const dbCall = (fn, args) => new Promise((resolve, reject) => {
   const callbackId = randomString();
-  callStack[callbackId] = resolve;
-  ws.send(`monk ${callbackId} ${fn} ${JSON.stringify(args)}`);
+  callStack[callbackId] = {resolve, reject};
+  ws.send(`db ${callbackId} ${fn} ${JSON.stringify(args)}`);
 });
 
 const websocketMessage = (msg) => {
   console.log({msg});
-  if(msg.data === "connected" || msg.date === "reload") {
+  if(msg.data === "connected" || msg.data === "reload") {
     return;
   }
 
@@ -56,9 +56,17 @@ const websocketMessage = (msg) => {
   if (data.type !== "book") {
     return;
   }
-  const {content, callbackId} = data;
-  callStack[callbackId](content);
+  const {content, callbackId, error} = data;
+  const pending = callStack[callbackId];
+  if (!pending) {
+    return;
+  }
   delete callStack[callbackId];
+  if (error) {
+    pending.reject(new Error(error));
+  } else {
+    pending.resolve(content);
+  }
 };
 
 export const getWS = () => ws;
@@ -68,14 +76,17 @@ export const setWS = (newWS) => {
   ws.onmessage = websocketMessage;
 };
 
-export const add = (bm) => monk("insert", [bm]);
+export const add = (bm) => dbCall("insert", [bm]);
 
-export const remove = (id) => monk("remove", [{_id: id}]);
+export const remove = (id) => dbCall("remove", [{_id: id}]);
 
-export const findById = (id) => monk("findOne", [{_id: id}]);
+export const findById = (id) => dbCall("findOne", [{_id: id}]);
 
 export const updateDB = async (id, data) => {
   const res = await findById(id);
+  if (!res) {
+    throw new Error(`Book ${id} not found`);
+  }
   delete res._id;
   for(const key in data) {
     // if (typeof res[key] !== "undefined") {
@@ -83,10 +94,10 @@ export const updateDB = async (id, data) => {
     // }
   }
 
-  return monk("update", [{_id: id}, {$set: res}]);
+  return dbCall("update", [{_id: id}, {$set: res}]);
 };
 
-export const books = () => monk("find", []);
+export const books = () => dbCall("find", []);
 
 export const openBook = ({title, path, url}) => {
   console.log("open book:", title);
@@ -166,7 +177,13 @@ export const displayBook = ({id, path, url, title, thumbnail, position, rotation
 };
 
 const addBooks = async (scene) => {
-  const arr = await books();
+  let arr = [];
+  try {
+    arr = await books();
+  } catch(err) {
+    // show an empty library rather than leaving the scene half built
+    console.error("Could not load the books:", err.message);
+  }
   booksGroup = new Group();
   window.booksGroup = booksGroup;
   for (const {_id: id, path, url, title, thumbnail, position, rotation, color} of arr) {
@@ -274,14 +291,22 @@ const addSelectedBookName = () => {
 
 const removeSelectedBookName = () => {
   const plane = selectedBook.getObjectByName("plane");
-  plane.parent.remove(plane);
+  if (plane) {
+    plane.parent.remove(plane);
+  }
 };
 
 export const intersectionStart = (e) => {
-  if(selectedBook === null) {
-    selectedBook = e.object;
-    addSelectedBookName();
+  if(selectedBook === e.object) {
+    return;
   }
+
+  // the ray moved onto another book without leaving the previous one
+  if(selectedBook !== null) {
+    removeSelectedBookName();
+  }
+  selectedBook = e.object;
+  addSelectedBookName();
 };
 
 export const intersectionEnd = () => {

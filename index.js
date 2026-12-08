@@ -7,8 +7,8 @@ import * as Teleport from "./teleport.js";
 import * as Tractor from "./tractor.js";
 import {VRButton} from './node_modules/three/examples/jsm/webxr/VRButton.js';
 import {ARButton} from './ARButton.js';
-import {OrbitControls} from 'https://unpkg.com/three@0.136.0/examples/jsm/controls/OrbitControls.js?module';
-import {XRControllerModelFactory} from 'https://unpkg.com/three@0.136.0/examples/jsm/webxr/XRControllerModelFactory.js?module';
+import {OrbitControls} from './node_modules/three/examples/jsm/controls/OrbitControls.js';
+import {XRControllerModelFactory} from './node_modules/three/examples/jsm/webxr/XRControllerModelFactory.js';
 import {addRoom} from "./room.js";
 import * as planes from './planes.js';
 
@@ -44,6 +44,11 @@ const indexOfMinimumIntersectionDistance = (intersections) => {
 
 let prevIndexMin = -1;
 const handleIntersections = () => {
+  // while a book is being moved, keep it selected whatever the ray crosses
+  if (Move.moving === true) {
+    return;
+  }
+
   const line = rightHand.getObjectByName( 'line' );
 
   // return if no laser
@@ -133,6 +138,8 @@ const handleRightHandSqueezeEnd = () => {
     Books.updateDB(Books.selectedBook.userData.id, {
       position: Books.selectedBook.position.toArray(),
       rotation: Books.selectedBook.rotation.toArray()
+    }).catch((err) => {
+      console.error("Could not save the book position:", err.message);
     });
   }
 };
