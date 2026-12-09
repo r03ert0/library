@@ -12,6 +12,12 @@ const net = require('net');
 const {pipeline, Transform} = require('stream');
 const db = require('./db.js');
 const covers = require('./covers.js');
+const relink = require('./relink.js');
+const bookmarks = require('./bookmarks.js');
+const addBooks = require('./add_books.js');
+
+// A hub (HUB=1) holds no books: it never adds any (set by server.js)
+let hubMode = false;
 
 const MAX_REDIRECTS = 5;
 const MAX_BODY_BYTES = 1024 * 1024 * 1024; // 1 GB
@@ -349,12 +355,20 @@ const serveBook = async (req, res) => {
 
   if (bookPath) {
     const file = unescape(bookPath);
-    // only serve files that are registered in the database
-    const record = await db.findOne({path: file});
+    // only serve files that are registered in the database (by their path, or by the one they had before moving)
+    const record = await relink.findByPath(file);
     if (!record) {
       throw new HttpError(404, "Book unavailable");
     }
-    await serveFile(req, res, file, type);
+    let target = record.path;
+    if (!await relink.isFile(target)) {
+      // the file moved: its bookmark may know where it is now
+      const moved = await relink.relinkBook(record, {minGapMs: 10000});
+      if (moved) {
+        target = moved.path;
+      }
+    }
+    await serveFile(req, res, target, type);
   } else {
     await serveRemote(req, res, unescape(bookUrl), type);
   }
@@ -384,7 +398,11 @@ const serveCover = async (req, res) => {
   try {
     const path_ = asString(params.path);
     const url_ = asString(params.url);
-    const book = path_ ? await db.findOne({path: unescape(path_)}) : (url_ ? await db.findOne({url: unescape(url_)}) : null);
+    const book = path_ ? await relink.findByPath(unescape(path_)) : (url_ ? await db.findOne({url: unescape(url_)}) : null);
+    if (book && book.fileBookmark) {
+      // the cover is cached by book id and needs no file; the book is found again in the background
+      relink.relinkBook(book, {minGapMs: 10 * 60 * 1000}).catch(() => {});
+    }
     const file = covers.coverPath(book);
     if (!file || !fs.existsSync(file)) {
       return fail(res, 404, "No cover");
@@ -476,16 +494,95 @@ const methodGet = async (req, res, next) => {
   }
 };
 
+let picking = false;
+
+// Local-only routes that add books: not on a hub, from this origin only, with a header a plain form cannot send
+const checkLocalWrite = (req, res) => {
+  if (hubMode) {
+    fail(res, 404, "Not found");
+
+    return false;
+  }
+  if (req.headers["x-library-upload"] !== "1") {
+    fail(res, 403, "Forbidden");
+
+    return false;
+  }
+  const {origin, host} = req.headers;
+  if (origin !== undefined) {
+    let originHost;
+    try {
+      originHost = new URL(origin).host;
+    } catch(err) {
+      originHost = null;
+    }
+    if (!host || originHost !== host) {
+      fail(res, 403, "Forbidden");
+
+      return false;
+    }
+  }
+
+  return true;
+};
+
+// POST /?mode=pick: the native file chooser, then add what was chosen
+const pickBooks = async (req, res) => {
+  if (!bookmarks.canPick()) {
+    return sendJSON(res, 501, {ok: false, error: "The file chooser is available on macOS only. Use import_tsv.js, or add books with their path."});
+  }
+  if (picking) {
+    return sendJSON(res, 409, {ok: false, error: "A file chooser is already open"});
+  }
+  picking = true;
+  try {
+    const chosen = await bookmarks.pickFiles();
+    if (chosen.length > addBooks.MAX_PATHS) {
+      return sendJSON(res, 413, {ok: false, error: `At most ${addBooks.MAX_PATHS} files at a time`});
+    }
+    const result = chosen.length ? await addBooks.addPaths(chosen) : {added: [], skipped: [], refused: []};
+
+    return sendJSON(res, 200, {ok: true, cancelled: chosen.length === 0, ...result});
+  } finally {
+    picking = false;
+  }
+};
+
+// POST /?mode=add with {paths: [...]}: books by their path (drag and drop in the desktop app)
+const addBookPaths = async (req, res) => {
+  let body;
+  try {
+    body = await readJSONBody(req);
+  } catch(err) {
+    return fail(res, err.status || 400, err.status ? err.message : "Invalid JSON body");
+  }
+  if (!body || !Array.isArray(body.paths)) {
+    return sendJSON(res, 400, {ok: false, error: "Expected {paths: [...]}"});
+  }
+  if (body.paths.length > addBooks.MAX_PATHS) {
+    return sendJSON(res, 413, {ok: false, error: `At most ${addBooks.MAX_PATHS} files at a time`});
+  }
+
+  return sendJSON(res, 200, {ok: true, ...await addBooks.addPaths(body.paths)});
+};
+
 const methodPost = async (req, res, next) => {
   const params = querystring.parse(req._parsedUrl.query);
   if (params.mode === "remove") {
     return removeBook(req, res);
   }
+  if (params.mode === "pick" || params.mode === "add") {
+    if (!checkLocalWrite(req, res)) {
+      return;
+    }
+
+    return params.mode === "pick" ? pickBooks(req, res) : addBookPaths(req, res);
+  }
 
   return updateBook(req, res);
 };
 
-module.exports = async (req, res, next) => {
+const handler = async (req, res, next) => {
   try {
     const pathname = (req.url || "").split("?")[0];
     if (!isAllowedPath(pathname)) {
@@ -500,7 +597,12 @@ module.exports = async (req, res, next) => {
     }
   } catch(err) {
     // never let a rejection escape: answer the request
-    console.log("library error:", err && err.message);
+    if (!err || !err.status || err.status >= 500) {
+      console.log("library error:", err && err.message);
+    }
     fail(res, err && err.status ? err.status : 500, err && err.status ? err.message : "Internal server error");
   }
 };
+
+module.exports = handler;
+module.exports.setHubMode = (value) => { hubMode = Boolean(value); };

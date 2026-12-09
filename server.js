@@ -12,6 +12,7 @@ const os = require('os');
 const homedir = path.join(os.homedir(), "/");
 const db = require('./db.js');
 const notes = require('./notes.js');
+const relink = require('./relink.js');
 const sections = require('./sections.js');
 const {createHub} = require('./hub.js');
 const {startHost} = require('./host.js');
@@ -140,7 +141,15 @@ const wsmessage = (uid, event) => {
       break;
     }
     const query = {[field]: field === "url" ? unescape(value) : value};
-    db.findOne(query)
+    (field === "path" ? relink.findByPath(value) : db.findOne(query))
+      .then(async (result) => {
+        // the file moved: find the book again (in the background; the answer does not wait)
+        if (result && result.fileBookmark && !hubMode) {
+          relink.relinkBook(result).catch(() => {});
+        }
+
+        return result;
+      })
       .then(async (result) => (result ? {...result, notes: await notes.forBook(result._id)} : result))
       .then((result) => {
         send(uid, {type: "info", data: result});
@@ -255,6 +264,7 @@ const startServer = (options = {}) => {
   // Hub mode (HUB=1): relay the read requests of visitors to the hosts that dial in.
   // Host mode (HUB_URL=...): dial out to a hub and answer its requests. Both are off by default.
   hubMode = options.hub !== undefined ? Boolean(options.hub) : process.env.HUB === "1";
+  library.setHubMode(hubMode);
   const hub = hubMode ? createHub({trustProxy: process.env.HUB_TRUST_PROXY === "1"}) : null;
   const hubUrl = options.hubUrl || process.env.HUB_URL;
   const params = {

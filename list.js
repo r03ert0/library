@@ -596,6 +596,151 @@ const importBook = () => {
 };
 
 /**
+ * Adding books: the files stay where they are (the server keeps their path and a bookmark)
+ */
+const _addUrl = (mode) => `${location.protocol}//${location.host}/?mode=${mode}`;
+
+const _postAdd = async(mode, payload) => {
+    const res = await fetch(_addUrl(mode), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Library-Upload": "1" },
+        body: JSON.stringify(payload || {})
+    });
+    let result = null;
+    try {
+        result = await res.json();
+    } catch (err) {
+        // no JSON: the status says what happened
+    }
+    if (!res.ok || !result || result.ok !== true) {
+        throw new Error((result && result.error) || `The server answered ${res.status}`);
+    }
+
+    return result;
+};
+
+// Show the progress of an add (`start` returns the server's answer), then the result line by line
+const _addDialog = (title, waiting, start) => {
+    const { dialog, body } = _openDialog();
+    const status = _el("p", waiting, { class: "dialog__text", role: "status", "aria-live": "polite" });
+    const lines = _el("ul", undefined, { class: "addlines" });
+    const error = _el("p", undefined, { class: "dialog__error", role: "alert" });
+    const footer = _el("div", undefined, { class: "dialog__footer" });
+    const close = _button("Close", "btn btn--primary", () => { dialog.close(); });
+    close.disabled = true;
+    footer.appendChild(close);
+    body.append(_el("h2", title, { class: "dialog__title" }), status, error, lines, footer);
+
+    const line = (kind, text, detail) => {
+        const li = _el("li", undefined, { class: `addline addline--${kind}` });
+        li.append(_el("span", text, { class: "addline__name" }));
+        if (detail) {
+            li.append(_el("span", ` ${detail}`, { class: "addline__detail" }));
+        }
+        lines.appendChild(li);
+    };
+    const name = (file) => String(file).split("/").pop();
+
+    return start().then(async(result) => {
+        if (result.cancelled) {
+            status.textContent = "No file was chosen.";
+        } else {
+            status.textContent = `${result.added.length} added, ${result.skipped.length} skipped, ${result.refused.length} refused.`;
+        }
+        for (const book of result.added) {
+            line("added", book.title, "added");
+        }
+        for (const item of result.skipped) {
+            line("skipped", name(item.path), `skipped: ${item.reason}`);
+        }
+        for (const item of result.refused) {
+            line("refused", name(item.path), `refused: ${item.reason}`);
+        }
+        close.disabled = false;
+        close.focus();
+        await reload();
+    }).catch((err) => {
+        status.textContent = "";
+        error.textContent = `Books were not added: ${err.message}.`;
+        close.disabled = false;
+        close.focus();
+    });
+};
+
+const addBooks = () => _addDialog(
+    "Add books",
+    "Choose the books in the file chooser. They stay where they are: the library keeps their location.",
+    () => _postAdd("pick")
+);
+
+const addDropped = (paths) => _addDialog(
+    "Add books",
+    `Adding ${paths.length} ${paths.length === 1 ? "file" : "files"}…`,
+    () => _postAdd("add", { paths })
+);
+
+// A text over the page while files are dragged on it
+let _dropEl;
+const _dropHint = (text) => {
+    if (!_dropEl) {
+        _dropEl = _el("div", "", { class: "drop", "aria-live": "polite" });
+        _dropEl.appendChild(_el("p", "", { class: "drop__text" }));
+        document.body.appendChild(_dropEl);
+    }
+    _dropEl.firstChild.textContent = text || "";
+    _dropEl.classList.toggle("drop--on", Boolean(text));
+};
+
+/**
+ * Drag and drop. In the desktop app (Tauri) the window gives the paths of the dropped files, and
+ * they are added by reference. A browser gives a File without a path: nothing is uploaded or copied,
+ * the page only says where to go.
+ */
+const _watchDrops = () => {
+    if (Hosts.isHub) {
+        return;
+    }
+    const tauri = window.__TAURI__ && window.__TAURI__.event;
+    if (tauri && typeof tauri.listen === "function") {
+        tauri.listen("tauri://drag-enter", () => { _dropHint("Drop the books to add them to the library"); });
+        tauri.listen("tauri://drag-leave", () => { _dropHint(""); });
+        tauri.listen("tauri://drag-drop", (event) => {
+            _dropHint("");
+            const paths = event && event.payload && Array.isArray(event.payload.paths) ? event.payload.paths : [];
+            if (paths.length && !document.querySelector("dialog[open]")) {
+                addDropped(paths);
+            }
+        });
+
+        return;
+    }
+    const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+    let timer;
+    const hint = () => { _dropHint("Drag and drop works in the desktop app; use the Add books button"); };
+    document.addEventListener("dragover", (e) => {
+        if (hasFiles(e)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "none";
+            clearTimeout(timer);
+            hint();
+        }
+    });
+    document.addEventListener("dragleave", (e) => {
+        if (!e.relatedTarget) {
+            _dropHint("");
+        }
+    });
+    document.addEventListener("drop", (e) => {
+        if (hasFiles(e)) {
+            e.preventDefault();
+            hint();
+            clearTimeout(timer);
+            timer = setTimeout(() => { _dropHint(""); }, 4000);
+        }
+    });
+};
+
+/**
  * The list
  */
 const _row = (book, terms) => {
@@ -692,7 +837,7 @@ const render = () => {
     } else if (!books.length) {
         listEl.appendChild(_notice(
             "No books yet",
-            "Import a book by its file path or web address to start your library.",
+            "Use Add books to choose files on this computer (they stay where they are), or import a book by its file path or web address.",
             _button("Import book", "btn btn--primary", importBook)
         ));
     } else if (!shown.length) {
@@ -751,7 +896,10 @@ const _buildPage = () => {
             _el("a", "All libraries", { class: "btn", href: "/hosts" })
         );
     } else {
-        masthead.appendChild(_button("Import book", "btn btn--primary masthead__import", importBook));
+        masthead.append(
+            _button("Add books", "btn btn--primary masthead__import", addBooks),
+            _button("Import book", "btn", importBook)
+        );
     }
 
     const toolbar = _el("div", undefined, { class: "toolbar" });
@@ -795,5 +943,6 @@ const init = async(requestedOrder) => {
     }
     _buildPage();
     _watchReaders();
+    _watchDrops();
     await reload();
 };

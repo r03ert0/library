@@ -12,6 +12,10 @@
 //                                                  for files that are not where the list says, look for a
 //                                                  file with the same name under that folder (Spotlight)
 //                                                  and use it when the match is unambiguous
+//   node import_tsv.js [file.tsv] --apply --no-bookmarks
+//                                                  do not create the macOS file bookmarks (with --apply, on macOS,
+//                                                  every inserted book gets one, so that it is found again if its
+//                                                  file moves; see bookmarks.js)
 //   node import_tsv.js [file.tsv] --report=out.tsv write the problem rows to a file
 //   node import_tsv.js [file.tsv] --map=OLD=NEW    rewrite the start of every path, for books that
 //                                                  moved: --map=/Users/me/Documents=/Volumes/T7/Documents
@@ -24,6 +28,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const db = require("./db.js");
+const bookmarks = require("./bookmarks.js");
 
 const FORMATS = [".pdf", ".djvu", ".epub"];
 const SIGNATURES = { ".pdf": "%PDF-", ".djvu": "AT&TFORM", ".epub": "PK" };
@@ -33,6 +38,7 @@ const flags = args.filter((a) => a.startsWith("--"));
 const file = args.find((a) => !a.startsWith("--")) || path.join(__dirname, "my_book_titles.tsv");
 const apply = flags.includes("--apply");
 const skipMissing = flags.includes("--skip-missing");
+const noBookmarks = flags.includes("--no-bookmarks");
 const reportFlag = flags.find((f) => f.startsWith("--report="));
 const reportFile = reportFlag ? reportFlag.slice("--report=".length) : null;
 const findFlag = flags.find((f) => f.startsWith("--find-moved="));
@@ -243,8 +249,13 @@ const main = async() => {
     }
 
     const toInsert = skipMissing ? fresh.filter((row) => row.state === "ok") : fresh;
-    for (const row of toInsert) {
+    // file bookmarks (4 at a time); a file that is not there has none
+    const marks = noBookmarks ? [] : await bookmarks.mapLimit(toInsert, 4, (row) => (row.state === "ok" ? bookmarks.create(row.path) : null));
+    for (const [i, row] of toInsert.entries()) {
         const book = { path: row.path };
+        if (marks[i]) {
+            book.fileBookmark = marks[i];
+        }
         if (row.title) {
             book.title = row.title;
         }
@@ -254,6 +265,7 @@ const main = async() => {
         await db.insert(book);
     }
     console.log(`\nInserted ${toInsert.length} books` +
+        (noBookmarks ? "" : ` (${marks.filter(Boolean).length} with a file bookmark)`) +
         (skipMissing ? ` (skipped ${fresh.length - toInsert.length} unusable files)` : ""));
 };
 

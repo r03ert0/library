@@ -465,3 +465,34 @@ a.btn { display: inline-block; text-decoration: none; line-height: 2.4rem; }
 .host__actions { margin-left: auto; display: flex; gap: 0.75rem; align-items: baseline; }
 .hostform { display: flex; gap: 0.5rem; margin: 1.5rem 0; }
 .hostform .field__input { flex: 1; }
+
+/* ---------- adding books ---------- */
+
+.addlines { list-style: none; margin: 0; padding: 0; overflow-y: auto; max-height: 40vh; }
+.addline { padding: 0.25rem 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.addline__name { font-weight: 600; }
+.addline__detail { color: var(--ink-soft); }
+.addline--refused .addline__detail { color: var(--danger); }
+
+.drop {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 40, 75, 0.55);
+  pointer-events: none;
+  z-index: 10;
+}
+.drop--on { display: flex; }
+.drop__text {
+  max-width: 30rem;
+  margin: 1rem;
+  padding: 1.25rem 1.5rem;
+  border-radius: 10px;
+  background: var(--paper-raised);
+  color: var(--ink);
+  font-family: var(--serif);
+  font-size: 1.25rem;
+  text-align: center;
+}

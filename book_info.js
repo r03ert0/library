@@ -4,6 +4,8 @@
 const axios = require('axios');
 const db = require('./db.js');
 const notes = require('./notes.js');
+const relink = require('./relink.js');
+const bookmarks = require('./bookmarks.js');
 
 /**
  * Parse data from Google Books API
@@ -192,8 +194,12 @@ const importBooks = async (list) => {
 const queryAllBooks = async () => {
   const books = await notes.withCounts(await db.find());
 
+  // books whose file moved are found again (at most ~1.5 s of waiting; the rest goes on in the background)
+  await relink.scanWithin(books, 1500);
+
   for (const book of books) {
     delete book._id;
+    delete book.fileBookmark; // 1.4 KB each, and of no use to the list
   }
 
   return books;
@@ -215,6 +221,10 @@ const updateBook = (book) => new Promise((resolve, reject) => {
       {url: unescape(book.url)}
     ]
   };
+  // a client that still holds the path the book had before it moved
+  if (book.path) {
+    query.$or.push({previousPath: unescape(book.path)});
+  }
 
   const update = {
     title: book.title,
@@ -241,7 +251,23 @@ const updateBook = (book) => new Promise((resolve, reject) => {
 
   // $set: keeps the fields not listed here (bookmark, notes). Fields not sent are not touched.
   Object.keys(update).forEach((k) => update[k] === undefined && delete update[k]);
-  db.update(query, {$set: update}, {upsert: true})
+  (async () => {
+    if (update.path) {
+      const existing = await relink.findByPath(update.path);
+      if (existing && existing.path !== update.path) {
+        delete update.path; // the book has moved since: keep its current path
+      }
+      // a file bookmark, so that the book can be found again if the file moves
+      if (!existing || !existing.fileBookmark) {
+        const mark = await bookmarks.create(existing ? existing.path : update.path);
+        if (mark) {
+          update.fileBookmark = mark;
+        }
+      }
+    }
+
+    return db.update(query, {$set: update}, {upsert: true});
+  })()
     .then(resolve)
     .catch(reject);
 });
@@ -263,6 +289,9 @@ const removeBook = (book) => new Promise((resolve, reject) => {
       {url: unescape(book.url)}
     ]
   };
+  if (book.path) {
+    query.$or.push({previousPath: unescape(book.path)});
+  }
 
   db.remove(query)
     .then((res) => {
@@ -273,6 +302,7 @@ const removeBook = (book) => new Promise((resolve, reject) => {
 });
 
 module.exports = {
+  getBookInfoFromGoogle,
   importBooks,
   queryAllBooks,
   updateBook,

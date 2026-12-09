@@ -1,3 +1,170 @@
 # Library
 
-A virtual library for your PDF books.
+A virtual library for your PDF, epub and djvu books. You can see it as a list in the browser, walk through it as a 3D room in VR/AR (WebXR, tested on Meta Quest 2 and 3), and read the books in a viewer with bookmarks and notes.
+
+The library can also be shared. A public **hub** has no books of its own. A **host** (for example your laptop) connects to it, and the hub passes read requests from invited visitors to the host. Visitors need an invitation token. Several people can be in the 3D room at the same time and see each other.
+
+## Contents
+
+- [Run it locally](#run-it-locally)
+- [Pages](#pages)
+- [Sharing the library: hub, host and tokens](#sharing-the-library-hub-host-and-tokens)
+- [The 3D room with other people](#the-3d-room-with-other-people)
+- [Setting up a hub](#setting-up-a-hub)
+- [Tests](#tests)
+- [Files](#files)
+- [Security](#security)
+
+## Run it locally
+
+You need Node.js 20 or later and a MongoDB at `127.0.0.1:27017` (database `library`). For HTTPS you also need `cert.pem` and `key.pem` in this folder (both are gitignored).
+
+```
+npm install
+npm start
+```
+
+`npm start` runs `node app.js`, an HTTPS server on `127.0.0.1:8080`. Open `/list.html` for the list and `/` for the 3D room.
+
+Environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `HOST` | address to listen on (default `127.0.0.1`; `0.0.0.0` to reach it from a headset) |
+| `PORT` | port (default 8080) |
+| `NO_HTTPS` | plain http, for testing only (`http://localhost` counts as a secure context for WebXR) |
+| `NO_BROWSER` | do not open a browser |
+| `MONGO_URL`, `MONGO_DB_NAME` | database (defaults `mongodb://127.0.0.1:27017`, `library`) |
+| `HUB=1` | run as a hub (see below) |
+| `HUB_URL` | run as a host of that hub (see below) |
+
+### Adding books
+
+Books are added **on the machine that holds them**, never through the hub. Nothing is copied or uploaded: a book is a reference to a file where it is (a path, plus a macOS file bookmark) or to a public URL.
+
+- **Add books** button (list page, not shown on a hub): opens the native macOS file chooser (PDF, epub, djvu, several at once), adds the chosen files, and shows what was added, skipped (already in the library) or refused (not a real book file). Titles come from the file names; details and covers are looked up in the background.
+- **Drag and drop**: in the desktop app, drop book files on the window. A plain browser does not give the path of a dropped file, so there the page only tells you to use the button (nothing is uploaded).
+- **Import list**: `node import_tsv.js list.tsv` (it only checks) and `node import_tsv.js list.tsv --apply` (it inserts the books not yet there; also creates bookmarks, unless `--no-bookmarks`). See the header of `import_tsv.js` for the other options. It still works as before.
+- **Import book** (path or URL, then pick details in Google Books) is still there.
+
+**Bookmarks (macOS only).** Each book with a path gets a bookmark in the field `fileBookmark` (about 1.4 KB; `bookmark` is the reading position). If the file is moved or renamed, the library finds it again when you open the book or load the list: the book's `path` is updated, the old one is kept as `previousPath` (so open reader tabs keep working), and notes, sections and reading positions are kept (they belong to the book's id). Books on other systems work with plain paths and are not relinked.
+
+- If a drive is unmounted, the books on it simply cannot be opened until you connect it (no error spam, nothing is changed).
+- If a file is deleted (or in the Trash), the book stays in the list and cannot be opened; remove it from the list yourself.
+- `node bookmarks-cli.js status` counts the books, those with a bookmark, with the file missing and relinkable. `backfill` creates the bookmarks of the books that have none, `relink` updates the paths of the books whose file moved. Both only report unless you add `--apply`.
+
+The routes behind this (`POST /?mode=pick`, `POST /?mode=add`) accept only same-origin requests with the header `X-Library-Upload: 1`, and answer 404 on a hub. `LIBRARY_PICK_STUB='["/path/a.pdf"]'` replaces the file chooser (tests), `LIBRARY_NO_ENRICH=1` skips the background lookups.
+
+## Pages
+
+| Page | What it is |
+|---|---|
+| `list.html` | the list and the editor (edit, remove, covers) |
+| `index.html` | the 3D room (VR/AR). The page offers "ENTER AR" |
+| `viewer.html?file=<id>` | the reader (PDF, epub, djvu) with table of contents, bookmarks and notes |
+| `hosts.html` | on a hub: the list of connected hosts |
+
+In the 3D room the right laser selects. In "Open" mode the trigger on a book opens it in the reader. If a reader page is open for the same visitor (a tablet, for example), the book opens there, not in the headset. The left-hand toolbox (Y button shows or hides it) has Open/Select mode, Select all, Clear, the section headers tools, "Align to the room" and, for the owner, "Guests can edit".
+
+## Sharing the library: hub, host and tokens
+
+```
+  visitor (browser, headset, tablet) ──https──▶ hub ◀──websocket, dialed out── host (your laptop, with the books)
+```
+
+- The **host** is a normal library server started with `HUB_URL`. It opens an outgoing websocket to the hub, so it needs no open port. It authenticates with an ed25519 key (`~/.library/host-key.json`, created on first run, never shared).
+- The **hub** (`HUB=1`) keeps one connection per host and relays requests. Hub URLs are `/h/<hostId>/...`. The host id is shown in the host's log and in the links the token tool prints.
+- The **host decides everything**: it checks every request against its tokens. The hub holds no secrets and cannot give access by itself.
+
+### Start a host
+
+```
+HUB_URL=https://library.example.org HOST_NAME="My laptop" PORT=8091 HOST=127.0.0.1 NO_HTTPS=1 NO_BROWSER=1 node app.js
+```
+
+The host is available only while this process runs and the computer is awake. For a permanent setup, run it as a service (launchd on macOS).
+
+### Tokens (invitations)
+
+Tokens are created on the host with `tokens-cli.js`. The token is shown once and only its hash is stored.
+
+```
+node tokens-cli.js create --label guest --all --days 30
+node tokens-cli.js create --label me --all --days 365 --owner
+node tokens-cli.js list
+node tokens-cli.js revoke <label-or-id>
+node tokens-cli.js set <label-or-id> --write | --no-write | --owner | --no-owner
+```
+
+| Option | Meaning |
+|---|---|
+| `--all` or `--books id,id` | scope: the whole library or a list of books |
+| `--days N` | expiry |
+| `--write` | the holder can also bookmark, take notes, move books and edit section headers |
+| `--owner` | owner (implies `--write`): can switch "Guests can edit" |
+| `--private` | the visitor does not appear to others in the room (still sees them) |
+| `--label` | name shown to the others in the room (up to 24 characters) |
+
+`create` prints a link like `https://<hub>/h/<hostId>/list.html#t=<token>`. The token travels in the URL fragment, which the browser never sends to a server. The page keeps it for that host and trades it for a short-lived HttpOnly cookie. Replace `list.html` by `index.html` (3D room) or `viewer.html` (reader) as needed.
+
+What a token can do:
+
+- **Read** (all tokens): the list, covers, book files, section headers, book information.
+- **Write** (`--write` or the room's guest switch): bookmarks, notes, moving books and sections in the 3D room, adding, renaming and deleting section headers. These changes are saved in the host's database and shown to everyone in the room live.
+- **Never through the hub**, with any token: adding, editing or removing books, and any other database change.
+
+**Guests can edit**: the owner has a switch in the toolbox (on by default). While it is on, every visitor can move books and edit sections in the room, even with a read-only token. The setting is stored on the host and applies immediately.
+
+## The 3D room with other people
+
+- **Presence**: the other visitors appear as floating goggles with a name label (the token's label) and small hand markers. Positions are sent about 15 times a second and smoothed. You never see your own avatar. A visitor with a `--private` token is not shown.
+- **Shared changes**: with write access, moving a book shows live for the others while it is carried, and the final position is saved on the host when it is released. If two writers move the same thing, the last one wins.
+- **Same physical room**: each headset starts its own coordinate system, so two people in the same real room would not see each other where they really are. Use **Align to the room** (it opens when you enter AR, from the toolbox, or by clicking the right thumbstick): touch landmark A with the right controller and pull the trigger, then landmark B. Both people use the same two real spots, A first. A becomes the origin and A→B the +X axis. Use points 2 m or more apart: a short distance turns a small error into a big rotation. After calibration a pole stands at A and one at B, so you can compare them with the other person. The alignment lasts for the page session.
+- **Testing alone**: `tools/bot.js` is a fake visitor (needs Node 22+; run it from a computer, it is not served to browsers). It walks in the room and, with a writer token and `--move-books N`, nudges books and always puts them back. In the room it is named after its token's label.
+
+```
+node tools/bot.js --hub https://library.example.org --host <hostId> --token <token> --circle 0,-2,1.5
+```
+
+## Setting up a hub
+
+The hub is this same code started with `HUB=1`. Typical setup on a Linux server: Node.js 20+, a MongoDB (only used for local state), a systemd service and a reverse proxy with TLS.
+
+```
+HUB=1 HOST=127.0.0.1 PORT=8888 NO_HTTPS=1 NO_BROWSER=1 HUB_TRUST_PROXY=1 \
+  HUB_PUBLIC_URL=https://library.example.org MONGO_URL=mongodb://127.0.0.1:27018 node app.js
+```
+
+The reverse proxy (Apache, nginx, Caddy) must pass websockets for `/_host` and `/h/<hostId>/_events`, keep the `Host` header, and set `X-Forwarded-Proto`. The hub checks that the `Origin` of the visitor websocket equals its own host.
+
+Update the hub by copying the code (without `node_modules`, certificates and personal data) and restarting the service.
+
+## Tests
+
+`node:test` suites, run one file at a time and always with a separate test database, never the real one:
+
+```
+MONGO_DB_NAME=library_test_tmp node --test tokens.spec.js
+MONGO_DB_NAME=library_test_tmp node --test relay.spec.js
+node --test align.spec.js
+MONGO_DB_NAME=library_test_tmp node --test bookmarks.spec.js
+```
+
+They cover the relay protocol, tokens, the write paths, presence, shared changes, the owner switch and the alignment maths. The 3D interaction (controllers, the toolbox, the markers) can only be checked in a headset or with the Immersive Web Emulator.
+
+## Files
+
+Each file's first line says whether it is server-side or client-side code.
+
+- Server: `app.js` (entry), `server.js`, `library.js` (HTTP routes and the list of files that may be served), `db.js`, `book_info.js`, `notes.js`, `sections.js`, `covers.js`, `bookmarks.js`, `relink.js`, `add_books.js`, `bookmarks-cli.js`, `hub.js`, `host.js`, `tokens.js`, `tokens-cli.js`.
+- Client: `list.*`, `viewer.*`, `index.*`, `books_vr.js`, `room.js`, `panel.js`, `toolbox.js`, `keyboard_vr.js`, `selection.js`, `sections_vr.js`, `presence_vr.js`, `align_vr.js`, `hosts.js`, `hosts.html`, `hosts_page.js` and the vendored viewers `viewer-pdf/`, `viewer-epub/`, `viewer-djvu/`.
+- A new client file must be added to the allowlist in `library.js`, and, for the desktop app, to `FILES` in `library-desktop/scripts/prepare-library.js`.
+
+The design notes are in `docs/6.plan_book-hosts.md` (outside this repository, next to it).
+
+## Security
+
+- Do not publish tokens or the host key. A link with `#t=...` gives access to the library until it expires or is revoked.
+- Any holder of a link can use it from any device. Keep scopes and expiry short for guests, and revoke with `tokens-cli.js revoke`.
+- While "Guests can edit" is on, a leaked guest link allows moving books and editing section headers.
+- The hub passes only a fixed list of operations. It does not relay changes to the book list, and it serves only the client files in the allowlist.
