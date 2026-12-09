@@ -1,7 +1,7 @@
 // books_vr.js
 // client-side code
 
-/* globals cameraRig */
+/* globals cameraRig, Hosts */
 
 /*
 Implements:
@@ -20,7 +20,7 @@ rightHandSelectStartFunctions
 import {
   CanvasTexture, DoubleSide, Group, Matrix4, Mesh,
   MeshBasicMaterial, PlaneBufferGeometry,
-  Raycaster, BoxBufferGeometry, Vector3, TextureLoader, LinearFilter, BackSide, Quaternion
+  Raycaster, BoxBufferGeometry, Vector3, TextureLoader, LinearFilter, BackSide, Quaternion, Euler
 } from './node_modules/three/build/three.module.js';
 
 const loader = new TextureLoader();
@@ -40,14 +40,82 @@ const callStack = {};
 const randomString = () => Math.random().toString(16)
   .slice(2);
 
+// Hub mode: the room is a read-only view of a remote host (see hosts.js). There is no local websocket,
+// books come from the relay, and nothing is written.
+export const isHub = typeof Hosts !== "undefined" && Hosts.isHub;
+// `readOnly` is fixed for the page: the library is read through the hub, there is no direct database access.
+// Whether THIS visitor may still change the room (move books, edit sections) is dynamic: see `canWrite`.
+export const readOnly = isHub;
+
+// Hub mode: the host saves the moves and section changes of a visitor that may write, and the hub shows them to the others
+// (see "Shared changes" below). A visitor may write when its token has `write`, or while the host switch `guestWrite` is on;
+// the owner flips that switch. All three change at runtime (the owner flips it, the host tells everybody), so they are read
+// through functions and listeners, never copied. Known after `init`.
+let roomWrite = false;
+let isOwner = false;
+let guestSwitch = null; // null until the host has said
+const writeListeners = new Set();
+export const canWrite = () => roomWrite;
+export const owner = () => isOwner;
+export const guestWrite = () => guestSwitch;
+// fn() is called whenever canWrite(), owner() or guestWrite() may have changed
+export const onWriteChange = (fn) => writeListeners.add(fn);
+// The owner asks the host to turn "guests may edit" on or off (the hub ignores anybody else). Nothing changes here until the
+// host's answer comes back as a broadcast. Returns false when the channel is down.
+export const requestGuestWrite = (value) => isHub && owner() && Hosts.events.setGuestWrite(value);
+const setWriteState = (write, ownerNow, guest) => {
+  const changed = roomWrite !== write || isOwner !== ownerNow || guestSwitch !== guest;
+  roomWrite = write;
+  isOwner = ownerNow;
+  guestSwitch = guest;
+  if (changed) {
+    writeListeners.forEach((fn) => fn());
+  }
+};
+
 const dbCall = (fn, args) => new Promise((resolve, reject) => {
+  if (readOnly) {
+    reject(new Error("This library is read-only here"));
+
+    return;
+  }
   const callbackId = randomString();
   callStack[callbackId] = {resolve, reject};
   ws.send(`db ${callbackId} ${fn} ${JSON.stringify(args)}`);
 });
 
 // section headers (see sections_vr.js): same round trip, other message
+const hubJSON = async (url) => {
+  const res = await Hosts.apiFetch(url.replace(`${Hosts.base}/`, ""));
+  if (!res.ok) {
+    throw new Error(Hosts.explain(res.status).join(": "));
+  }
+
+  return res.json();
+};
+
 export const sectionCall = (op, input = {}) => new Promise((resolve, reject) => {
+  if (readOnly) {
+    if (op === "list") {
+      hubJSON(Hosts.urls.sections()).then(resolve, reject);
+    } else if (canWrite()) {
+      // a writer on the hub: the host saves it, the hub tells the others (POST api/section)
+      Hosts.post("api/section", {action: op, ...input})
+        .then(async (res) => {
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(body.error || Hosts.explain(res.status).join(": "));
+          }
+
+          return body.section;
+        })
+        .then(resolve, reject);
+    } else {
+      reject(new Error("This library is read-only here"));
+    }
+
+    return;
+  }
   const callbackId = randomString();
   callStack[callbackId] = {resolve, reject};
   ws.send(`section ${callbackId} ${op} ${JSON.stringify(input)}`);
@@ -92,10 +160,43 @@ export const findById = (id) => dbCall("findOne", [{_id: id}]);
 // Only the given fields are written ($set): the rest of the record (bookmark, cover, ...) is left alone
 export const updateDB = (id, data) => dbCall("update", [{_id: id}, {$set: data}]);
 
-export const books = () => dbCall("find", []);
+export const books = () => (readOnly ? hubJSON(Hosts.urls.books()) : dbCall("find", []));
 
-export const openBook = ({title, path, url}) => {
+// A short message on the page (visible outside an immersive session)
+const notice = (text, href) => {
+  console.warn(text, href || "");
+  const el = document.createElement("div");
+  el.style.cssText = "position:fixed;left:50%;top:1rem;transform:translateX(-50%);z-index:10;padding:.6rem 1rem;background:#0e1628;color:#fff;border:2px solid #ffd34e;border-radius:.5rem;font:16px sans-serif";
+  el.textContent = `${text} `;
+  if (href) {
+    const a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank";
+    a.textContent = "Open the book";
+    a.style.color = "#ffd34e";
+    el.appendChild(a);
+  }
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 15000);
+};
+
+export const openBook = ({id, title, path, url}) => {
   console.log("open book:", title);
+  if (readOnly) {
+    // tell a reader page of this visitor (e.g. a tablet) to open it; else try a new window here
+    Hosts.events.connect();
+    Hosts.events.send({t: "open", bookId: id}).then((delivered) => {
+      if (delivered > 0) {
+        return;
+      }
+      // nobody is listening; a browser may refuse a new window from an immersive session
+      const viewer = Hosts.urls.viewer(id);
+      const win = window.open(viewer, "_blank");
+      notice(win ? "No reader is open on a tablet: opened here." : "No reader is open on a tablet, and the browser did not open the book.", win ? undefined : viewer);
+    });
+
+    return;
+  }
   const obj = {type: "open"};
   if(typeof path !== "undefined") {
     obj.path = escape(path);
@@ -145,7 +246,7 @@ const bookName = ({title, path, url}) => {
   return file.replace(/\.[a-z0-9]+$/i, "") || "Untitled";
 };
 
-export const displayBook = ({id, path, url, title, thumbnail, cover, position, rotation, color}) => {
+export const displayBook = ({id, path, url, title, thumbnail, cover, hasCover, position, rotation, color}) => {
   title = bookName({title, path, url});
   const geometry = new BoxBufferGeometry(0.15, 0.2, 0.05);
   color = "#" + (Math.random() * 0xfffff * 1e6).toString(16).slice(0, 6);
@@ -153,13 +254,20 @@ export const displayBook = ({id, path, url, title, thumbnail, cover, position, r
   let material;
   // ?covers=off in the address shows the generated covers only (to tell if the cover images are a problem)
   const coversOff = new URLSearchParams(location.search).get("covers") === "off";
-  if (!coversOff && (cover || thumbnail)) {
+  if (!coversOff && (readOnly ? (hasCover || cover) : (cover || thumbnail))) {
     const key = path ? `path=${escape(path)}` : `url=${escape(url)}`;
-    const imgUrl = cover
+    // hub mode: the cover comes through the relay (session cookie), never the thumbnail proxy
+    const imgUrl = readOnly ? `${location.origin}${Hosts.urls.cover(id)}` : cover
       ? `${location.origin}/?mode=cover&${key}`
       : `${location.href}?mode=image&path=${escape(thumbnail)}`;
     // no mipmaps: a book is a small thing on screen, and 176 mipmapped images are a lot of GPU memory
-    const map = loader.load(imgUrl);
+    const map = loader.load(imgUrl, undefined, undefined, () => {
+      // a cover that cannot be loaded (busy server, missing file) must not leave the book blank: draw the generated cover
+      if (material) {
+        material.map = _bookCoverCanvas(title, color);
+        material.needsUpdate = true;
+      }
+    });
     map.generateMipmaps = false;
     map.minFilter = LinearFilter;
     material = new MeshBasicMaterial({
@@ -206,10 +314,10 @@ const addBooks = async (scene) => {
   }
   booksGroup = new Group();
   window.booksGroup = booksGroup;
-  for (const {_id: id, path, url, title, thumbnail, cover, position, rotation, color} of arr) {
+  for (const {_id: id, path, url, title, thumbnail, cover, hasCover, position, rotation, color} of arr) {
     // one book that cannot be drawn must not hide the others
     try {
-      displayBook({id, path, url, title, thumbnail, cover, position, rotation, color});
+      displayBook({id, path, url, title, thumbnail, cover, hasCover, position, rotation, color});
     } catch(err) {
       console.error("Could not show the book", path || url, err);
     }
@@ -441,6 +549,163 @@ const placeLabel = (renderer, scene, camera) => {
   label.matrixWorld.copy(label.matrix);
 };
 
+/*
+Shared changes (hub mode, writer token only). While this visitor carries objects, their pose goes to the hub
+about 10 times a second (live, not saved) and once more on release (final: the host saves it, then the hub
+shows it to the others). Moves of other writers arrive here and are applied with a 100 ms interpolation,
+except for an object this visitor is carrying. Last writer wins. A visitor without `write` never sends.
+*/
+
+const LIVE_MS = 100;
+const SMOOTH_MS = 100;
+const HELD_MS = 1500; // an object somebody else carries is tinted until its updates stop for this long
+const HELD_TINT = 0xfff0b0;
+const MAX_LIVE = 50; // objects whose live pose is sent; the others are only sent on release
+const carried = new Set(); // objects this visitor is carrying
+const incoming = new Map(); // object -> {p0, q0, p1, q1, r1, t0}
+const finals = [];
+let lastLive = 0;
+let drainTimer = null;
+const tPos = new Vector3();
+const tQuat = new Quaternion();
+const tScale = new Vector3();
+const tEuler = new Euler();
+const tMatrix = new Matrix4();
+const r4 = (x) => Math.round(x * 10000) / 10000 + 0;
+
+const kindOf = (obj) => (obj.userData.kind === "section" ? "section" : "book");
+
+const objectOf = (k, id) => (booksGroup
+  ? booksGroup.children.find((o) => o.userData.id === id && kindOf(o) === k)
+  : undefined);
+
+// the move message of an object: pose relative to the books group, rotation as the local code saves it
+const moveMessage = (obj, final) => {
+  let p = obj.position;
+  let e = obj.rotation;
+  if (obj.parent !== booksGroup) {
+    // being carried: it is a child of the controller or of a carrier
+    obj.updateWorldMatrix(true, false);
+    booksGroup.updateWorldMatrix(true, false);
+    tMatrix.copy(booksGroup.matrixWorld).invert()
+      .multiply(obj.matrixWorld)
+      .decompose(tPos, tQuat, tScale);
+    p = tPos;
+    e = tEuler.setFromQuaternion(tQuat, "XYZ");
+  }
+  const k = kindOf(obj);
+  const r = [r4(e.x), r4(e.y), r4(e.z)];
+  if (k === "book") {
+    r.push("XYZ");
+  }
+
+  return {t: "move", k, id: obj.userData.id, p: [r4(p.x), r4(p.y), r4(p.z)], r, final};
+};
+
+const drainFinals = () => {
+  drainTimer = null;
+  const msg = finals.shift();
+  if (msg && !Hosts.events.sendPresence(msg)) {
+    console.warn("The move was not saved: no connection to the hub");
+  }
+  if (finals.length) {
+    drainTimer = setTimeout(drainFinals, 10);
+  }
+};
+
+// Squeeze start: these objects are ours until release
+export const carryStart = (objects) => {
+  if (!canWrite()) {
+    return;
+  }
+  for (const obj of objects) {
+    carried.add(obj);
+    incoming.delete(obj);
+  }
+  lastLive = 0;
+};
+
+// Release (after the object is back in the books group): the position to save and to show to the others
+export const shareFinal = (obj) => {
+  carried.delete(obj);
+  if (!canWrite() || !obj.userData.id) {
+    return;
+  }
+  finals.push(moveMessage(obj, true));
+  if (!drainTimer) {
+    drainTimer = setTimeout(drainFinals, 0);
+  }
+};
+
+const onShared = (m) => {
+  if (m.t === "rejected") {
+    console.warn("The host did not save the move:", m.k, m.id, m.status);
+
+    return;
+  }
+  if (m.t !== "move" || !Array.isArray(m.p) || !(Array.isArray(m.r) || Array.isArray(m.q))) {
+    return;
+  }
+  const obj = objectOf(m.k === "section" ? "section" : "book", m.id);
+  if (!obj || carried.has(obj)) {
+    return; // ours while we carry it
+  }
+  const q1 = m.q
+    ? new Quaternion(...m.q)
+    : new Quaternion().setFromEuler(tEuler.set(m.r[0], m.r[1], m.r[2], "XYZ"));
+  incoming.set(obj, {
+    p0: obj.position.clone(), q0: obj.quaternion.clone(), p1: new Vector3(...m.p), q1, r1: m.q ? null : m.r, t0: performance.now()
+  });
+  if (obj.material && obj.material.color) {
+    // somebody else is holding it: tinted until they let go (final) or go quiet
+    obj.userData.heldUntil = m.final ? 0 : performance.now() + HELD_MS;
+    if (!m.final) {
+      obj.material.color.setHex(HELD_TINT);
+    }
+  }
+};
+
+// After a reconnection the hub may have told others things we missed: take the saved positions again
+const resync = async () => {
+  try {
+    for (const b of await hubJSON(Hosts.urls.books())) {
+      const obj = objectOf("book", b._id);
+      if (obj && !carried.has(obj) && Array.isArray(b.position) && Array.isArray(b.rotation)) {
+        onShared({t: "move", k: "book", id: b._id, p: b.position, r: b.rotation, final: true});
+      }
+    }
+  } catch(err) {
+    console.warn("Could not refresh the room:", err.message);
+  }
+};
+
+// every frame, in hub mode (also in the desktop view): interpolation of what others move, live poses of what we carry
+export const updateShared = () => {
+  const now = performance.now();
+  for (const [obj, t] of incoming) {
+    const a = Math.min(1, (now - t.t0) / SMOOTH_MS);
+    obj.position.lerpVectors(t.p0, t.p1, a);
+    obj.quaternion.copy(t.q0).slerp(t.q1, a);
+    if (a >= 1) {
+      if (t.r1) {
+        obj.rotation.set(t.r1[0], t.r1[1], t.r1[2]);
+      }
+      incoming.delete(obj);
+    }
+  }
+  for (const obj of booksGroup ? booksGroup.children : []) {
+    if (obj.userData.heldUntil !== undefined && now > obj.userData.heldUntil && obj.material && obj.material.color) {
+      obj.material.color.setHex(0xffffff);
+      delete obj.userData.heldUntil;
+    }
+  }
+  if (canWrite() && carried.size && now - lastLive >= LIVE_MS) {
+    lastLive = now;
+    [...carried].slice(0, MAX_LIVE)
+      .forEach((obj) => Hosts.events.sendPresence(moveMessage(obj, false)));
+  }
+};
+
 export const update = () => {
   const pulse = 0.7 + 0.25 * Math.sin(performance.now() / 180);
   if (halo && halo.parent) {
@@ -470,7 +735,37 @@ export const intersectionEnd = () => {
 };
 
 export const init = async (scene) => {
-  ws = await liveServerSocket();
-  setWS(ws);
+  if (readOnly) {
+    // the session cookie is what lets the cover images load
+    await Hosts.ready;
+    // ready before the first click: a new window opened later would be blocked
+    Hosts.events.connect();
+    // what the host says this token may do now; asked again after a reconnection and whenever the owner flips the switch
+    let tokenWrite = false;
+    const refreshWho = async () => {
+      const who = await Hosts.whoami();
+      tokenWrite = who.write;
+      setWriteState(who.roomWrite, who.owner, who.ok ? who.guestWrite : null);
+    };
+    await refreshWho();
+    // moves and section changes of the writers: every visitor receives them
+    Hosts.events.onShared(onShared);
+    Hosts.events.onSettings(({guestWrite: on}) => {
+      // at once from the broadcast, then confirmed by the host (which is the authority)
+      setWriteState(tokenWrite || on, isOwner, on);
+      refreshWho();
+    });
+    let wasUp = null;
+    Hosts.events.onState((up) => {
+      if (up && wasUp === false) {
+        resync();
+        refreshWho();
+      }
+      wasUp = up;
+    });
+  } else {
+    ws = await liveServerSocket();
+    setWS(ws);
+  }
   await addBooks(scene);
 };

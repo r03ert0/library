@@ -49,7 +49,13 @@ const _fold = (text) => Array.from(text, (c) => c.normalize("NFD")[0].toLowerCas
 const _terms = (text) => _fold(text).split(/\s+/)
     .filter(Boolean);
 
+// the key that names a book in this browser (open windows, hand-off to the reader)
+const _key = (book) => (Hosts.isHub ? `${Hosts.hostId}:${book._id}` : (book.path || book.url));
+
 const _format = (book) => {
+    if (book.format || book.ext) {
+        return { pdf: "PDF", djvu: "DjVu", epub: "EPUB" }[String(book.format || book.ext).toLowerCase()] || "";
+    }
     const source = (book.path || book.url || "").split(/[?#]/)[0];
     const ext = source.includes(".") ? source.split(".").pop().toLowerCase() : "";
 
@@ -147,6 +153,9 @@ const _clothCover = (title) => {
 
 // the cached cover when there is one, otherwise the Google Books thumbnail
 const _coverSrc = (book) => {
+    if (Hosts.isHub) {
+        return book._id ? Hosts.urls.cover(book._id) : null;
+    }
     if (book.cover && (book.path || book.url)) {
         const key = book.path ? `path=${escape(book.path)}` : `url=${escape(book.url)}`;
 
@@ -169,7 +178,15 @@ const _cover = (book) => {
         src
     });
     // offline, or a dead link: fall back to the cloth cover
-    img.addEventListener("error", () => { el.replaceWith(_clothCover(book.title)); });
+    img.addEventListener("error", () => {
+        // on a host, the thumbnail is the second choice
+        if (Hosts.isHub && book.thumbnail && img.src !== book.thumbnail.replace("http:", "https:")) {
+            img.src = book.thumbnail.replace("http:", "https:");
+
+            return;
+        }
+        el.replaceWith(_clothCover(book.title));
+    });
     el.appendChild(img);
 
     return el;
@@ -219,7 +236,42 @@ const _say = (message, ms = 6000) => {
  * (title, authors, whether there is a cover) through localStorage, so it can show
  * the book at once, and the window is named after the book so that it is opened once.
  */
+const openHostBook = async(book) => {
+    if (!book._id) {
+        return;
+    }
+    // find out now if the host will give the file, rather than in an empty window
+    try {
+        const probe = await Hosts.apiFetch(`api/book/${encodeURIComponent(book._id)}/file`, { headers: { Range: "bytes=0-0" } });
+        if (!probe.ok) {
+            const [title, text] = Hosts.explain(probe.status);
+            _say(`“${_name(book)}”: ${title}. ${text}`);
+
+            return;
+        }
+    } catch(err) {
+        _say("The library did not answer. Check your connection and try again.");
+
+        return;
+    }
+    const key = _key(book);
+    try {
+        localStorage.setItem(`book:${key}`, JSON.stringify({
+            title: book.title || "",
+            authors: _authorsText(book.authors),
+            cover: true,
+            t: Date.now()
+        }));
+    } catch(err) {
+        // the reader will take the title from the record instead
+    }
+    window.open(Hosts.urls.viewer(book._id), `book-${key}`);
+};
+
 const openBook = async(book) => {
+    if (Hosts.isHub) {
+        return openHostBook(book);
+    }
     const { path, url } = book;
     const key = path || url;
     if (!key) {
@@ -282,7 +334,22 @@ const _watchReaders = () => {
     channel.postMessage({ type: "hello" });
 };
 
+// the status of the last failed load, to tell the visitor what to do
+let loadStatus = 0;
+
 const queryAllBooks = async() => {
+    loadStatus = 0;
+    if (Hosts.isHub) {
+        const res = await Hosts.apiFetch("api/books");
+        if (!res.ok) {
+            loadStatus = res.status;
+            throw new Error(`The server answered ${res.status}`);
+        }
+        const result = await res.json();
+        books = Array.isArray(result) ? result : (result.body || []);
+
+        return books;
+    }
     const url = location.protocol + "//" + location.host + location.pathname + "?books=true";
     const res = await fetch(url);
     if (!res.ok) {
@@ -534,14 +601,14 @@ const importBook = () => {
 const _row = (book, terms) => {
     const authors = _authorsText(book.authors);
     const unmatched = Boolean(book.recordIncomplete) || !authors;
-    const isOpen = openKeys.has(book.path || book.url);
+    const isOpen = openKeys.has(_key(book));
     const li = _el("li", undefined, { class: `book${unmatched ? " book--unmatched" : ""}${isOpen ? " book--open" : ""}` });
 
     li.appendChild(_cover(book));
 
     const text = _el("div", undefined, { class: "book__text" });
     const heading = _el("h2", undefined, { class: "book__title" });
-    const open = _el("button", undefined, { type: "button", class: "book__open", title: book.path || book.url });
+    const open = _el("button", undefined, { type: "button", class: "book__open", title: Hosts.isHub ? undefined : (book.path || book.url) });
     open.appendChild(_highlight(_name(book), terms));
     open.addEventListener("click", () => { openBook(book); });
     heading.appendChild(open);
@@ -561,12 +628,15 @@ const _row = (book, terms) => {
     li.appendChild(_el("p", _format(book), { class: "book__format" }));
     li.appendChild(_el("p", book.pageCount ? _pages(book.pageCount) : "", { class: "book__pages" }));
 
-    const actions = _el("div", undefined, { class: "book__actions" });
-    actions.append(
-        _button("Edit details", "link", () => { updateBook(book); }),
-        _button("Remove", "link link--danger", () => { removeBook(book); })
-    );
-    li.appendChild(actions);
+    // a host is read-only through the hub
+    if (!Hosts.isHub) {
+        const actions = _el("div", undefined, { class: "book__actions" });
+        actions.append(
+            _button("Edit details", "link", () => { updateBook(book); }),
+            _button("Remove", "link link--danger", () => { removeBook(book); })
+        );
+        li.appendChild(actions);
+    }
 
     return li;
 };
@@ -617,7 +687,9 @@ const render = () => {
     }
 
     listEl.replaceChildren();
-    if (!books.length) {
+    if (!books.length && Hosts.isHub) {
+        listEl.appendChild(_notice("No books here", "This library has no books you can see."));
+    } else if (!books.length) {
         listEl.appendChild(_notice(
             "No books yet",
             "Import a book by its file path or web address to start your library.",
@@ -641,6 +713,12 @@ const render = () => {
 
 const renderLoadError = () => {
     countEl.textContent = "";
+    if (Hosts.isHub) {
+        const [title, text] = loadStatus ? Hosts.explain(loadStatus) : ["The library did not load", "The host could not be reached. Check your connection, then try again."];
+        listEl.replaceChildren(_notice(title, text, _button("Try again", "btn", reload)));
+
+        return;
+    }
     listEl.replaceChildren(_notice(
         "The library did not load",
         "The server could not read the book list. Check that MongoDB is running, then try again.",
@@ -665,8 +743,16 @@ const _buildPage = () => {
 
     const masthead = _el("header", undefined, { class: "masthead" });
     countEl = _el("p", "", { class: "masthead__count", "aria-live": "polite" });
-    const importButton = _button("Import book", "btn btn--primary masthead__import", importBook);
-    masthead.append(_el("h1", "Library", { class: "masthead__name" }), countEl, importButton);
+    masthead.append(_el("h1", "Library", { class: "masthead__name" }), countEl);
+    if (Hosts.isHub) {
+        // the way back to the other libraries; a host is read-only here, so there is no Import
+        masthead.append(
+            _el("a", "Open in 3D room", { class: "btn masthead__import", href: `${Hosts.base}/index.html` }),
+            _el("a", "All libraries", { class: "btn", href: "/hosts" })
+        );
+    } else {
+        masthead.appendChild(_button("Import book", "btn btn--primary masthead__import", importBook));
+    }
 
     const toolbar = _el("div", undefined, { class: "toolbar" });
     findEl = _el("input", undefined, {

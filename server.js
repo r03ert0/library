@@ -13,6 +13,8 @@ const homedir = path.join(os.homedir(), "/");
 const db = require('./db.js');
 const notes = require('./notes.js');
 const sections = require('./sections.js');
+const {createHub} = require('./hub.js');
+const {startHost} = require('./host.js');
 
 console.log({homedir});
 
@@ -45,6 +47,9 @@ const broadcast = (msg) => {
 };
 
 const MAX_MESSAGE_LENGTH = 1024 * 1024;
+// Messages that change the database; a hub (HUB=1) refuses them, since it holds no books
+const WRITE_MESSAGES = ["bookmark", "note", "section", "db"];
+let hubMode = false;
 const FORBIDDEN_OPERATORS = ["$where", "$function", "$accumulator"];
 
 const send = (uid, obj) => {
@@ -107,6 +112,11 @@ const wsmessage = (uid, event) => {
   const [key] = parts; // gets 1st element only
 
   console.log("received message:", key);
+  if (hubMode && WRITE_MESSAGES.includes(key)) {
+    console.log("Ignoring message in hub mode:", key);
+
+    return;
+  }
 
   switch(key) {
   case "echo":
@@ -143,12 +153,12 @@ const wsmessage = (uid, event) => {
   case "bookmark": {
     // bookmark <_id> <page> (page is a number, or an epub cfi without spaces)
     const [, _id, page] = parts;
-    if (parts.length !== 3 || !/^[0-9a-f]{24}$/i.test(_id) || page.length > 500) {
+    if (parts.length !== 3) {
       console.log("Invalid bookmark message");
       break;
     }
     console.log("Bookmark", _id, page);
-    db.update({_id}, {$set: {bookmark: page}})
+    notes.setBookmark(_id, page)
       .catch((err) => {
         console.log("bookmark error:", err.message);
       });
@@ -242,6 +252,11 @@ let rejectionLoggerInstalled = false;
 const startServer = (options = {}) => {
   // Listen on the loopback interface only, unless host/HOST is set explicitly
   // (e.g. HOST=0.0.0.0 to reach the library from a headset)
+  // Hub mode (HUB=1): relay the read requests of visitors to the hosts that dial in.
+  // Host mode (HUB_URL=...): dial out to a hub and answer its requests. Both are off by default.
+  hubMode = options.hub !== undefined ? Boolean(options.hub) : process.env.HUB === "1";
+  const hub = hubMode ? createHub({trustProxy: process.env.HUB_TRUST_PROXY === "1"}) : null;
+  const hubUrl = options.hubUrl || process.env.HUB_URL;
   const params = {
     host: options.host || process.env.HOST || "127.0.0.1",
     port: options.port || Number(process.env.PORT) || 8080,
@@ -273,7 +288,7 @@ const startServer = (options = {}) => {
         console.log("new websocket client added in server.js");
       }(client, getUId()));
     },
-    middleware: [library],
+    middleware: hub ? [hub.middleware, library] : [library],
     https: options.https ? path.resolve(options.https) : undefined
   };
   if (options.open !== undefined) {
@@ -284,6 +299,20 @@ const startServer = (options = {}) => {
   }
   const server = liveServer.start(params);
 
+  if (hub) {
+    // live-server turns every upgrade into a client websocket: let the hub take `/_host` first
+    const inherited = server.listeners("upgrade");
+    server.removeAllListeners("upgrade");
+    server.on("upgrade", (request, socket, head) => {
+      if (!hub.handleUpgrade(request, socket, head)) {
+        for (const listener of inherited) {
+          listener.call(server, request, socket, head);
+        }
+      }
+    });
+  }
+  const host = hubUrl ? startHost({hubUrl}) : null;
+
   // Last resort only: log rejections nobody handled, instead of crashing silently.
   // Installed here (once) and not in app.js so that the desktop app gets it too.
   if (!rejectionLoggerInstalled) {
@@ -293,7 +322,20 @@ const startServer = (options = {}) => {
     });
   }
 
-  return {server, close: () => liveServer.shutdown()};
+  return {
+    server,
+    hub,
+    host,
+    close: () => {
+      if (host) {
+        host.stop();
+      }
+      if (hub) {
+        hub.close();
+      }
+      liveServer.shutdown();
+    }
+  };
 };
 
 module.exports = {startServer};

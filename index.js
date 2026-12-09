@@ -16,6 +16,8 @@ import * as Selection from './selection.js';
 import * as Sections from './sections_vr.js';
 import * as Keyboard from './keyboard_vr.js';
 import * as Toolbox from './toolbox.js';
+import * as Presence from './presence_vr.js';
+// (align_vr.js is imported dynamically in hub mode only)
 
 let camera, cameraRig, controls, renderer, scene;
 let controller1, controller2;
@@ -127,6 +129,13 @@ const handleRightHandSelectEnd = (e) => {
 let grabbed = null; // {objects, carrier, parent}
 
 const saveMoved = (obj) => {
+  // a library seen through the hub: a writer's move is saved by the host and shown to the others
+  // (final move, see books_vr.js); for anybody else it stays in this scene
+  if (Books.readOnly) {
+    Books.shareFinal(obj);
+
+    return;
+  }
   const save = obj.userData.kind === "section"
     ? Sections.save(obj)
     : Books.updateDB(obj.userData.id, {position: obj.position.toArray(), rotation: obj.rotation.toArray()});
@@ -167,6 +176,7 @@ const handleRightHandSqueezeStart = () => {
     grabbed = {objects, carrier, parent: Books.booksGroup};
   }
   Move.startMoving(grabbed.carrier, rightHand);
+  Books.carryStart(objects);
 };
 
 const handleRightHandSqueezeEnd = () => {
@@ -272,8 +282,35 @@ const loop = (timestamp, frame) => {
     planes.reticle.visible = true;
   }
 
+  if (Books.isHub) {
+    // hub mode: sends our head pose, moves the other visitors' goggles
+    Presence.update();
+    // what other visitors move, and what we carry (also without a headset)
+    Books.updateShared();
+  }
+
   controls.update();
   renderer.render( scene, camera );
+};
+
+// Room alignment (hub mode only, the module is not even loaded in local mode): see align_vr.js
+const initAlign = async () => {
+  const Align = await import('./align_vr.js');
+  window.Align = Align;
+  Align.init({
+    scene, cameraRig, getHands: () => ({right: rightHand}),
+    onTransform: (t) => { Teleport.setHome(t.x, t.z, t.yaw); }
+  });
+  // the trigger goes to the calibration first, unless the laser is on a panel
+  rightHandSelectStartFunctions.unshift(() => {
+    const onPanel = prevIndexMin >= 0 && intersectionFunctions[prevIndexMin].name === "ui";
+
+    return !onPanel && Align.capture();
+  });
+  updateFunctions.push(() => { Align.update(); });
+  renderer.xr.addEventListener('sessionstart', () => {
+    setTimeout(() => { Align.open(); }, 1200);
+  });
 };
 
 /* eslint-disable max-statements */
@@ -426,9 +463,9 @@ const initThree = async () => {
         return true;
       }
       const {userData: book} = Books.selectedBook;
-      const {title, path, url} = book;
+      const {title, path, url, id} = book;
       console.log("open book:", title, path, url);
-      Books.openBook({title, path, url});
+      Books.openBook({id, title, path, url});
 
       return true;
     }
@@ -447,6 +484,11 @@ const initThree = async () => {
 
   // push right hand selectEnd functions
   // rightHandSelectEndFunctions.push();
+
+  if (Books.isHub) {
+    Presence.init({scene, camera, renderer, getHands: () => ({left: leftHand, right: rightHand})});
+    initAlign();
+  }
 
   // start animation
   renderer.setAnimationLoop( loop );

@@ -5,13 +5,17 @@
 // Button Y on the left controller shows or hides it.
 
 import {Vector3} from './node_modules/three/build/three.module.js';
-import {makePanel, drawPlate, headPose, THEME, FONT} from './panel.js';
+import {makePanel, drawPlate, headPose, roundedRect, THEME, FONT} from './panel.js';
 import * as Selection from './selection.js';
 import * as Sections from './sections_vr.js';
 import * as Keyboard from './keyboard_vr.js';
+import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub} from './books_vr.js';
 
 const WIDTH = 0.26;
-const HEIGHT = 0.34;
+// in the hub there are two more rows: the button that starts the alignment to the real room (align_vr.js), and the
+// "Guests can edit" switch (a switch for the owner, a status line for everybody else)
+const EXTRA_ROW = isHub ? 200 : 0;
+const HEIGHT = 0.34 + EXTRA_ROW / 2000;
 const HIDE_BUTTON = 5; // xr-standard: Y on the left controller
 
 let panel = null;
@@ -90,6 +94,41 @@ const deleteSections = () => {
   }
 };
 
+// "Guests can edit": the host decides, so what is drawn is the value the host confirmed (the broadcast), never a guess.
+// The owner gets a switch (a button whose face is drawn here: label on the left, slider on the right); everybody else a status line.
+const drawGuestSwitch = (g, p, m, inner) => {
+  const y = 698;
+  const h = 76;
+  const on = guestWrite();
+  const state = on === null ? "..." : on ? "on" : "off";
+  if (!owner()) {
+    say(g, `Guests can edit: ${state}`, m, y + 46, {size: 24});
+
+    return;
+  }
+  p.button({x: m, y, w: inner, h}, {
+    label: "", id: "guests", disabled: on === null, onPress: () => {
+      // the new value is shown when the host's answer comes back as a broadcast
+      if (on !== null) {
+        requestGuestWrite(!on);
+      }
+    }
+  });
+  say(g, "Guests can edit", m + 24, y + 48, {size: 28, color: THEME.text, weight: 600});
+  const tw = 96;
+  const th = 44;
+  const tx = m + inner - 24 - tw;
+  const ty = y + (h - th) / 2;
+  roundedRect(g, tx, ty, tw, th, th / 2);
+  g.fillStyle = on ? THEME.accent : THEME.off;
+  g.fill();
+  const knobX = on ? tx + tw - th / 2 : tx + th / 2;
+  g.beginPath();
+  g.arc(knobX, ty + th / 2, th / 2 - 6, 0, Math.PI * 2);
+  g.fillStyle = on ? THEME.onAccent : THEME.text;
+  g.fill();
+};
+
 const draw = (g, p) => {
   drawPlate(g, p);
   const W = p.canvas.width;
@@ -109,28 +148,44 @@ const draw = (g, p) => {
   p.button({x: m + half + 16, y: 138, w: half, h: 84}, {label: "Select", id: "select", active: mode === "select", onPress: () => { mode = "select"; }});
 
   p.button({x: m, y: 248, w: half, h: 84}, {
-    label: "Select all", id: "all", onPress: () => Selection.selectAllBooks(booksGroup)
+    label: "Select all", id: "all", onPress: () => Selection.selectAll(booksGroup)
   });
   p.button({x: m + half + 16, y: 248, w: half, h: 84}, {
     label: "Clear", id: "clear", disabled: Selection.count() === 0, onPress: () => Selection.clear()
   });
 
-  say(g, "Section headers", m, 384, {size: 24});
-  p.button({x: m, y: 398, w: inner, h: 84}, {
-    label: "+ New section", id: "new", onPress: () => Keyboard.open("New section", "", placeNewSection)
-  });
-  p.button({x: m, y: 498, w: half, h: 84}, {
-    label: "Rename", id: "rename", disabled: nSections !== 1, onPress: renameSection
-  });
-  p.button({x: m + half + 16, y: 498, w: half, h: 84}, {
-    label: confirmDelete ? "Sure?" : "Delete", id: "delete", danger: true, active: confirmDelete, disabled: nSections === 0, onPress: deleteSections
-  });
+  if (readOnly && !canWrite()) {
+    // a library seen through the hub with a read-only token: the section headers can be seen but not changed
+    say(g, "Read-only library", m, 384, {size: 24});
+    say(g, "Sections and positions are not saved.", m, 418, {size: 23});
+  } else {
+    say(g, readOnly ? "Section headers (shared)" : "Section headers", m, 384, {size: 24});
+    p.button({x: m, y: 398, w: inner, h: 84}, {
+      label: "+ New section", id: "new", onPress: () => Keyboard.open("New section", "", placeNewSection)
+    });
+    p.button({x: m, y: 498, w: half, h: 84}, {
+      label: "Rename", id: "rename", disabled: nSections !== 1, onPress: renameSection
+    });
+    p.button({x: m + half + 16, y: 498, w: half, h: 84}, {
+      label: confirmDelete ? "Sure?" : "Delete", id: "delete", danger: true, active: confirmDelete, disabled: nSections === 0, onPress: deleteSections
+    });
+  }
+
+  if (isHub) {
+    p.button({x: m, y: 598, w: inner, h: 84}, {
+      label: "Align to the room", id: "align", onPress: () => { if (window.Align) { window.Align.open(); } }
+    });
+  }
+
+  if (isHub) {
+    drawGuestSwitch(g, p, m, inner);
+  }
 
   g.font = `500 23px ${FONT}`;
   const hint = mode === "select"
     ? "Trigger adds or removes a book. Squeeze moves everything selected."
     : "Trigger opens a book. Squeeze moves it. Y hides this.";
-  wrap(g, hint, inner).forEach((line, i) => say(g, line, m, 620 + i * 30, {size: 23}));
+  wrap(g, hint, inner).forEach((line, i) => say(g, line, m, 620 + EXTRA_ROW + i * 30, {size: 23}));
 };
 
 export const init = (group) => {
@@ -142,6 +197,8 @@ export const init = (group) => {
   const up = new Vector3(0, Math.cos(tilt), Math.sin(tilt));
   panel.mesh.position.set(0, 0.07, 0).addScaledVector(up, HEIGHT / 2);
   Selection.onChange(() => panel.render());
+  // the right to write, the owner role and the guest switch change at runtime
+  onWriteChange(() => panel.render());
 };
 
 export const attach = (grip) => {

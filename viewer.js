@@ -62,6 +62,7 @@ const state = {
   adapter: null,
   ready: false,
   infoReceived: false,
+  canWrite: false,
   offered: false,
   pendingBookmark: null
 };
@@ -298,9 +299,55 @@ const render = () => {
 
 const currentIdKnown = () => state.book && state.book._id;
 
+const READ_ONLY_TEXT = "This invitation is read-only: bookmarks and notes are not saved.";
+
+// what the hub or the host said, in a sentence (the body is {error})
+const hostError = async (res) => {
+  let message = "";
+  try {
+    message = String((await res.json()).error || "");
+  } catch(err) {
+    message = "";
+  }
+  if (res.status === 403 && /read-only/.test(message)) {
+    return READ_ONLY_TEXT;
+  }
+  if (res.status === 429) {
+    return "Too many changes in a short time. Wait a minute and try again.";
+  }
+  if (res.status === 401 || res.status === 403) {
+    return "This invitation does not allow that.";
+  }
+
+  return message || `The library answered with error ${res.status}.`;
+};
+
+// shared library: the bookmark goes through the hub (Authorization header) and the screen follows the answer
+const saveBookmarkToHost = async (value, previous) => {
+  const a = state.adapter;
+  try {
+    const res = await Hosts.post(`api/book/${encodeURIComponent(state.book._id)}/bookmark`, {page: String(value)});
+    if (!res.ok) {
+      throw new Error(await hostError(res));
+    }
+    const rec = await res.json();
+    state.book.bookmark = rec.bookmark;
+    render();
+    const wasAt = previous === null ? "" : `, moved from ${a.describe(previous)}`;
+    toast(`Bookmark set at ${a.describe(a.parseBookmark(String(rec.bookmark)))}${wasAt}`);
+  } catch(err) {
+    toast(`The bookmark was not saved. ${err.message}`, {error: true});
+  }
+};
+
 const saveBookmark = () => {
   const a = state.adapter;
   if (!a || !state.ready) {
+    return;
+  }
+  if (Hosts.isHub && !state.canWrite) {
+    toast(READ_ONLY_TEXT, {error: true});
+
     return;
   }
   if (!currentIdKnown()) {
@@ -319,6 +366,11 @@ const saveBookmark = () => {
   const previous = bookmarkValue();
   if (previous !== null && a.isAt(previous)) {
     toast("The bookmark is already on this page.");
+
+    return;
+  }
+  if (Hosts.isHub) {
+    saveBookmarkToHost(value, previous);
 
     return;
   }
@@ -1088,6 +1140,11 @@ const infoArrived = () => (state.infoReceived ? Promise.resolve() : new Promise(
 const explainStatus = async (status) => {
   const book = state.book;
   const where = book.path || book.url || "";
+  if (Hosts.isHub) {
+    const [title, text] = Hosts.explain(status);
+
+    return [title, text, ""];
+  }
   if (status === 404) {
     if (book.url) {
       return ["The web address did not answer", "The library could not download this book. Check your internet connection and that the address still works.", where];
@@ -1106,8 +1163,48 @@ const explainStatus = async (status) => {
   return ["The library server could not read the book", `The server answered with error ${status}. Try again, and restart the library if it keeps happening.`, where];
 };
 
-const openBook = async () => {
+// On a host the address names only the book's id: the record says what it is
+const EXT_OF_TYPE = {"application/pdf": "pdf", "application/epub+zip": "epub", "image/vnd.djvu": "djvu", "image/x-djvu": "djvu"};
+const resolveHostBook = async () => {
   const book = state.book;
+  try {
+    const res = await Hosts.apiFetch(`api/book/${encodeURIComponent(book._id)}`);
+    if (!res.ok) {
+      const [title, text] = Hosts.explain(res.status);
+      showProblem(title, text, "");
+
+      return false;
+    }
+    const rec = await res.json();
+    book.title = rec.title || book.title;
+    book.authors = Array.isArray(rec.authors) ? rec.authors.join(", ") : (rec.authors || book.authors);
+    const named = String(rec.format || rec.ext || "").toLowerCase();
+    book.ext = /^(pdf|djvu|epub)$/.test(named) ? named : ((String(rec.filename || rec.title || "").match(/\.(pdf|djvu|epub)$/i) || [])[1] || "").toLowerCase();
+  } catch(err) {
+    showProblem("The library did not answer", "Check your connection and that the computer that holds these books is on. Then try again.");
+
+    return false;
+  }
+  if (!book.ext) {
+    // last resort: what the file says it is
+    try {
+      const probe = await fetch(book.fileUrl, {headers: {Range: "bytes=0-0"}});
+      book.ext = EXT_OF_TYPE[(probe.headers.get("content-type") || "").split(";")[0].trim()] || "";
+    } catch(err) {
+      // the preflight below reports it
+    }
+  }
+  showTitle();
+
+  return true;
+};
+
+const openBook = async () => {
+  await Hosts.ready;
+  const book = state.book;
+  if (book.hub && !book.ext && !await resolveHostBook()) {
+    return;
+  }
   const adapter = ADAPTERS[book.ext];
   if (!adapter) {
     showProblem("This format cannot be opened", "The reader opens PDF, DjVu and EPUB files only.", book.path || book.url);
@@ -1120,7 +1217,8 @@ const openBook = async () => {
 
   // check the file first: the viewers show poor errors for a missing file
   try {
-    const head = await fetch(book.fileUrl, {method: "HEAD"});
+    // through a host: a one-byte GET (the relay serves reads, not HEAD)
+    const head = Hosts.isHub ? await fetch(book.fileUrl, {headers: {Range: "bytes=0-0"}}) : await fetch(book.fileUrl, {method: "HEAD"});
     if (!head.ok) {
       const [title, text, detail] = await explainStatus(head.status);
       showProblem(title, text, detail);
@@ -1159,10 +1257,33 @@ const openBook = async () => {
 
 // The book is named by `?path=<path>` or `?url=<address>` (decoded once, as usual).
 // Older links (and the VR room) use `?file=<origin>/viewer.html?mode=read&path=<escaped path>`.
-const bookKey = (book) => book.path || book.url;
+const bookKey = (book) => book.path || book.url || book.key;
 const handoffKey = (key) => `book:${key}`;
 
+const parseHostBookFromURL = () => {
+  const id = new URLSearchParams(document.location.search).get("file");
+  if (!id) {
+    return null;
+  }
+  const book = {hub: true, _id: id, ext: "", key: `${Hosts.hostId}:${id}`, fileUrl: Hosts.urls.file(id)};
+  try {
+    const known = JSON.parse(localStorage.getItem(handoffKey(book.key)) || "null");
+    if (known && Date.now() - known.t < 60000) {
+      book.title = known.title || undefined;
+      book.authors = known.authors || undefined;
+      book.coverUrl = known.cover ? Hosts.urls.cover(id) : undefined;
+    }
+  } catch(err) {
+    // no hand-off: the title arrives with the record
+  }
+
+  return book;
+};
+
 const parseBookFromURL = () => {
+  if (Hosts.isHub) {
+    return parseHostBookFromURL();
+  }
   const params = new URLSearchParams(document.location.search);
   let kind = null;
   let value = "";
@@ -1350,8 +1471,32 @@ const glyphEl = (mark) => {
 /* --- talking to the server --- */
 
 const noteCall = (op, input) => new Promise((resolve, reject) => {
+  if (Hosts.isHub && !state.canWrite) {
+    reject(new Error(READ_ONLY_TEXT));
+
+    return;
+  }
   if (!state.book || !state.book._id) {
     reject(new Error("This book is not in your library, so it cannot hold notes."));
+
+    return;
+  }
+  if (Hosts.isHub) {
+    // shared library: through the hub, which relays it to the host; the answer carries all the notes
+    Hosts.post(`api/book/${encodeURIComponent(state.book._id)}/note`, {action: op, ...input})
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(await hostError(res));
+        }
+        const rec = await res.json();
+        if (state.book && state.book._id === rec._id) {
+          state.book.notes = rec.notes;
+          noteUI.signature = "";
+          renderNotes();
+        }
+        resolve(rec.notes);
+      })
+      .catch((err) => reject(new Error(err.message || "The library did not answer. Nothing was saved.")));
 
     return;
   }
@@ -2038,15 +2183,17 @@ const initSocket = async () => {
 
 /* ---------- wiring ---------- */
 
+const LIST_URL = Hosts.isHub ? Hosts.urls.list() : "/list.html";
+
 const goBack = () => {
   if (window.opener && !window.opener.closed) {
     window.close();
     // some webviews refuse to close a window: fall through to the list
-    setTimeout(() => location.assign("/list.html"), 250);
+    setTimeout(() => location.assign(LIST_URL), 250);
 
     return;
   }
-  location.assign("/list.html");
+  location.assign(LIST_URL);
 };
 
 const togglePanel = (panel, button) => {
@@ -2141,6 +2288,30 @@ const wire = () => {
   });
 };
 
+// shared library: the notes and bookmark of the book (any valid token may read them), and whether this token may write
+const loadHostInfo = async () => {
+  const book = state.book;
+  try {
+    const [res, who] = await Promise.all([Hosts.apiFetch(`api/book/${encodeURIComponent(book._id)}/info`), Hosts.whoami()]);
+    state.canWrite = who.write;
+    if (res.ok) {
+      const rec = await res.json();
+      if (state.book === book && rec._id === book._id) {
+        book.notes = Array.isArray(rec.notes) ? rec.notes : [];
+        book.bookmark = rec.bookmark;
+        noteUI.signature = "";
+      }
+    }
+  } catch(err) {
+    // the book still opens, without its notes
+  }
+  state.infoReceived = true;
+  infoWaiters.forEach((resolve) => resolve());
+  infoWaiters = [];
+  render();
+  offerBookmark();
+};
+
 // tell the list which book this window shows, so that it can mark it as open
 const announceOpen = () => {
   if (typeof BroadcastChannel === "undefined" || !state.book || !bookKey(state.book)) {
@@ -2159,6 +2330,9 @@ const announceOpen = () => {
 };
 
 const init = () => {
+  if (Hosts.isHub) {
+    document.querySelectorAll('a[href="/list.html"]').forEach((link) => link.setAttribute("href", LIST_URL));
+  }
   wire();
   state.book = parseBookFromURL();
   announceOpen();
@@ -2168,7 +2342,27 @@ const init = () => {
     setState("waiting");
     document.title = "Waiting for a book";
   }
-  initSocket();
+  if (Hosts.isHub) {
+    // the live socket belongs to a local server; a host is read through its api only
+    if (state.book) {
+      loadHostInfo();
+    }
+    setConnection("connected", "Reading from a shared library");
+    // the 3D room of this visitor (same token) can ask this page to open a book
+    Hosts.events.onState((up) => {
+      if (up) {
+        setConnection("connected", state.book ? "Connected: a book chosen in the 3D room will open here" : "Connected: waiting for a book from the 3D room");
+      } else {
+        setConnection("connected", "Reading from a shared library");
+      }
+    });
+    Hosts.events.on(({bookId}) => {
+      location.assign(Hosts.urls.viewer(bookId));
+    });
+    Hosts.events.connect();
+  } else {
+    initSocket();
+  }
 };
 
 init();

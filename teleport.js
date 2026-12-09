@@ -74,17 +74,25 @@ const SYNC_BUTTON = 4; // xr-standard: A on the right controller, X on the left
 let syncHint = null;
 const pressed = {left: false, right: false};
 
+// Where the rig belongs: the origin, or the pose found by the room alignment (align_vr.js, hub mode)
+const home = {x: 0, z: 0, yaw: 0};
+export const setHome = (x, z, yaw) => {
+  home.x = x;
+  home.z = z;
+  home.yaw = yaw;
+};
+
 export const isOutOfSync = () => {
   const rig = Teleport.cameraRig;
-  const turn = Math.abs(Math.atan2(Math.sin(rig.rotation.y), Math.cos(rig.rotation.y)));
+  const turn = Math.abs(Math.atan2(Math.sin(rig.rotation.y - home.yaw), Math.cos(rig.rotation.y - home.yaw)));
 
-  return Math.hypot(rig.position.x, rig.position.z) > 0.05 || turn > 0.03;
+  return Math.hypot(rig.position.x - home.x, rig.position.z - home.z) > 0.05 || turn > 0.03;
 };
 
 export const resetSync = () => {
   const rig = Teleport.cameraRig;
-  rig.position.set(0, rig.position.y, 0);
-  rig.rotation.set(0, 0, 0);
+  rig.position.set(home.x, rig.position.y, home.z);
+  rig.rotation.set(0, home.yaw, 0);
   rig.updateMatrixWorld();
 };
 

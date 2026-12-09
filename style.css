@@ -454,3 +454,14 @@ button, input { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: no-preference) {
   .status { transition: opacity 0.2s, transform 0.2s; }
 }
+
+/* ---------- links that look like buttons, and the hosts page (hosts.html) ---------- */
+
+a.btn { display: inline-block; text-decoration: none; line-height: 2.4rem; }
+.hosts { list-style: none; margin: 0; padding: 0; }
+.host { display: flex; align-items: baseline; gap: 1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--rule); }
+.host__name { font-family: var(--serif); font-size: 1.25rem; margin: 0; }
+.host__id { color: var(--ink-soft); font-size: 0.85rem; margin: 0; }
+.host__actions { margin-left: auto; display: flex; gap: 0.75rem; align-items: baseline; }
+.hostform { display: flex; gap: 0.5rem; margin: 1.5rem 0; }
+.hostform .field__input { flex: 1; }

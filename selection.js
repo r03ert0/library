@@ -84,15 +84,17 @@ export const clear = () => {
   changed();
 };
 
-export const selectAllBooks = (group) => {
+// every book and every section header of the room
+export const selectAll = (group) => {
   for (const obj of group.children) {
-    if (obj.userData.id && obj.userData.kind !== "section" && !selected.has(obj)) {
+    if (obj.userData.id && !selected.has(obj)) {
       selected.add(obj);
       obj.add(outline(obj));
     }
   }
   changed();
 };
+export const selectAllBooks = selectAll; // old name
 
 // a section was renamed (its size changed): draw its outline again
 export const refresh = (obj) => {

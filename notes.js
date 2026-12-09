@@ -188,4 +188,83 @@ const withCounts = async (books) => {
   return Array.isArray(books) ? books.map(one) : one(books);
 };
 
-module.exports = {run, forBook, counts, withCounts, MARKS};
+const BOOK_ID_RE = /^[0-9a-f]{24}$/i;
+
+/**
+ * Check the position of a bookmark: a page number, or an epub cfi, without spaces. A finite number is
+ * turned into its string.
+ * @param {string|number} page Position
+ * @returns {string} The position as stored
+ */
+const cleanBookmark = (page) => {
+  const value = typeof page === "number" && Number.isFinite(page) ? String(page) : page;
+  if (typeof value !== "string" || value === "" || value.length > MAX_AT || /\s/.test(value)) {
+    throw new Error("Invalid bookmark");
+  }
+
+  return value;
+};
+
+/**
+ * Set the bookmark of a book. Shared by the websocket message `bookmark <_id> <page>` and by the hub's
+ * relayed op `bookmark`. Writes only the field `bookmark` of the book.
+ * @param {string} _id Book id (24 hex digits)
+ * @param {string|number} page Position, see cleanBookmark
+ * @returns {Promise<object>} {_id, bookmark}
+ */
+const setBookmark = async (_id, page) => {
+  if (typeof _id !== "string" || !BOOK_ID_RE.test(_id)) {
+    throw new Error("Invalid book id");
+  }
+  const bookmark = cleanBookmark(page);
+  await db.update({_id}, {$set: {bookmark}});
+
+  return {_id, bookmark};
+};
+
+const NOTE_FIELDS = {add: ["text", "mark", "at", "id", "created"], edit: ["id", "text", "mark", "at"], remove: ["id"]};
+
+/**
+ * Strictly validate the body of a note write that arrives through the hub: {action, ...fields}.
+ * Unknown fields are refused, ids must be 24 hex digits.
+ * @param {object} body Parsed JSON body
+ * @returns {object} {action, input}: the arguments for `run`
+ */
+const parseWrite = (body) => {
+  if (!isObject(body) || typeof body.action !== "string" || !Object.hasOwn(NOTE_FIELDS, body.action)) {
+    throw new Error("Invalid note request");
+  }
+  const {action} = body;
+  for (const k of Object.keys(body)) {
+    if (k !== "action" && !NOTE_FIELDS[action].includes(k)) {
+      throw new Error("Invalid note request");
+    }
+  }
+  const input = {};
+  if (action === "add") {
+    Object.assign(input, clean(body, false));
+    if ("created" in body) {
+      if (typeof body.created !== "number" || !Number.isFinite(body.created)) {
+        throw new Error("Invalid note request");
+      }
+      input.created = body.created;
+    }
+  }
+  if (action !== "add" || "id" in body) {
+    if (typeof body.id !== "string" || !BOOK_ID_RE.test(body.id)) {
+      throw new Error("Invalid note id");
+    }
+    input.id = body.id;
+  }
+  if (action === "edit") {
+    const fields = clean(body, true);
+    if (Object.keys(fields).length === 0) {
+      throw new Error("Nothing to change");
+    }
+    Object.assign(input, fields);
+  }
+
+  return {action, input};
+};
+
+module.exports = {run, forBook, counts, withCounts, setBookmark, cleanBookmark, parseWrite, MARKS};

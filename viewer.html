@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#e4e9ed">
   <title>Library reader</title>
-  <link href="viewer-theme.css" rel="stylesheet">
-  <link href="viewer.css" rel="stylesheet">
+  <link href="/viewer-theme.css" rel="stylesheet">
+  <link href="/viewer.css" rel="stylesheet">
   <script>
     // a book is named in the address: start on the loading screen, not on "Waiting for a book"
     if (/[?&](file|path|url)=/.test(location.search)) { document.documentElement.dataset.opening = ""; }
@@ -235,6 +235,7 @@
     <div id="toast" role="status" aria-live="polite"></div>
   </div>
 
-  <script src="viewer.js"></script>
+  <script src="/hosts.js"></script>
+  <script src="/viewer.js"></script>
 </body>
 </html>
