@@ -11,6 +11,7 @@ const dns = require('dns').promises;
 const net = require('net');
 const {pipeline, Transform} = require('stream');
 const db = require('./db.js');
+const covers = require('./covers.js');
 
 const MAX_REDIRECTS = 5;
 const MAX_BODY_BYTES = 1024 * 1024 * 1024; // 1 GB
@@ -106,7 +107,8 @@ const ALLOWED_FILES = new Set([
   "/", "/index.html", "/list.html", "/viewer.html",
   "/index.js", "/list.js", "/viewer.js", "/books_vr.js", "/room.js", "/planes.js",
   "/move.js", "/teleport.js", "/tractor.js", "/ARButton.js",
-  "/style.css", "/viewer.css"
+  "/panel.js", "/keyboard_vr.js", "/toolbox.js", "/sections_vr.js", "/selection.js",
+  "/style.css", "/viewer.css", "/viewer-theme.css", "/viewer-frame.css"
 ]);
 const ALLOWED_DIRS = [
   "/assets/", "/viewer-pdf/", "/viewer-epub/", "/viewer-djvu/",
@@ -375,6 +377,27 @@ const serveImage = async (req, res) => {
   }
 };
 
+// A cached cover (see covers.js), found through the path or url of its book
+const serveCover = async (req, res) => {
+  const params = querystring.parse(req._parsedUrl.query);
+  try {
+    const path_ = asString(params.path);
+    const url_ = asString(params.url);
+    const book = path_ ? await db.findOne({path: unescape(path_)}) : (url_ ? await db.findOne({url: unescape(url_)}) : null);
+    const file = covers.coverPath(book);
+    if (!file || !fs.existsSync(file)) {
+      return fail(res, 404, "No cover");
+    }
+    res.setHeader("Content-Type", file.endsWith(".png") ? "image/png" : "image/jpeg");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    fs.createReadStream(file).on("error", () => res.end())
+      .pipe(res);
+  } catch(err) {
+    console.log("serveCover:", err.message);
+    fail(res, 500, "Cover unavailable");
+  }
+};
+
 const readJSONBody = (req) => new Promise((resolve, reject) => {
   const data = [];
   let size = 0;
@@ -443,6 +466,8 @@ const methodGet = async (req, res, next) => {
     res.statusCode = 405;
     res.setHeader('Allow', 'POST');
     res.end("Use POST to remove a book");
+  } else if (params.mode === "cover") {
+    await serveCover(req, res);
   } else if (params.mode && params.mode === "image") {
     await serveImage(req, res);
   } else {

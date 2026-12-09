@@ -3,6 +3,7 @@
 
 const axios = require('axios');
 const db = require('./db.js');
+const notes = require('./notes.js');
 
 /**
  * Parse data from Google Books API
@@ -189,11 +190,7 @@ const importBooks = async (list) => {
  * @returns {array} List of all books in the database
  */
 const queryAllBooks = async () => {
-  const books = await new Promise((resolve, reject) => {
-    db.find()
-      .then((res) => { resolve(res); })
-      .catch(reject);
-  });
+  const books = await notes.withCounts(await db.find());
 
   for (const book of books) {
     delete book._id;
@@ -242,7 +239,9 @@ const updateBook = (book) => new Promise((resolve, reject) => {
   console.log(query);
   console.log(update);
 
-  db.update(query, update, {upsert: true})
+  // $set: keeps the fields not listed here (bookmark, notes). Fields not sent are not touched.
+  Object.keys(update).forEach((k) => update[k] === undefined && delete update[k]);
+  db.update(query, {$set: update}, {upsert: true})
     .then(resolve)
     .catch(reject);
 });

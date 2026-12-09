@@ -4,6 +4,8 @@
 /* eslint-disable no-unused-vars */
 /* global THREE */
 
+import {headPose} from './panel.js';
+
 /*
 Implements:
 init
@@ -26,54 +28,159 @@ const Teleport = {
   teleportSpot: null,
   tempMatrix: new THREE.Matrix4(),
   tick: 0,
-  turnTick: 10, // interval for testing the joystick
+  turnTick: 1, // interval for testing the joystick
 };
 
+const headLocal = new THREE.Vector3();
+const headNow = new THREE.Vector3();
+
+// Land with the head over the marker, wherever the user stands inside the play area
 export const jump = () => {
   if(Teleport.teleportSpot.visible === false) {
     return;
   }
-  Teleport.cameraRig.position.copy(Teleport.teleportSpot.position);
-}
+  const spot = Teleport.teleportSpot.position;
+  const rig = Teleport.cameraRig;
+  const head = headPose().position;
+  rig.position.set(rig.position.x + spot.x - head.x, spot.y, rig.position.z + spot.z - head.z);
+};
+
+// Snap turn with either thumbstick: push sideways to turn 45 degrees (once per push, and again
+// every 0.35 s while it is held). Pull back to turn around 180 degrees, unless a book is being moved.
+const turnState = {left: {ready: true, last: 0}, right: {ready: true, last: 0}};
+const TURN_REPEAT_MS = 350;
+
+const turnBy = (angle) => {
+  // turn around the head, so that the user stays where they are. The head's place is read from the
+  // camera that draws the scene (its position in the room), whatever the rig has done so far.
+  const rig = Teleport.cameraRig;
+  rig.updateMatrixWorld();
+  headNow.copy(headPose().position);
+  headLocal.copy(headNow);
+  rig.worldToLocal(headLocal);
+  rig.rotation.y += angle;
+  rig.updateMatrixWorld();
+  const after = rig.localToWorld(headLocal.clone());
+  rig.position.x += headNow.x - after.x;
+  rig.position.z += headNow.z - after.z;
+};
+
+/*
+Re-sync: the walls drawn in the scene follow the real room only while the rig is at its origin,
+unturned. Turning or teleporting breaks that. Button A (right) or X (left) puts the rig back, and
+while it is out of sync a pulsing "A" ring is shown beside the right controller.
+*/
+const SYNC_BUTTON = 4; // xr-standard: A on the right controller, X on the left
+let syncHint = null;
+const pressed = {left: false, right: false};
+
+export const isOutOfSync = () => {
+  const rig = Teleport.cameraRig;
+  const turn = Math.abs(Math.atan2(Math.sin(rig.rotation.y), Math.cos(rig.rotation.y)));
+
+  return Math.hypot(rig.position.x, rig.position.z) > 0.05 || turn > 0.03;
+};
+
+export const resetSync = () => {
+  const rig = Teleport.cameraRig;
+  rig.position.set(0, rig.position.y, 0);
+  rig.rotation.set(0, 0, 0);
+  rig.updateMatrixWorld();
+};
+
+// A pulsing ring drawn over the A button of the controller model. The model loads after the session
+// starts, so the button's node ("a_button_pressed_value" in the Quest profiles) is looked up until found.
+let syncGrips = [];
+const SYNC_NODE = "a_button_pressed_value";
+
+export const addSyncHint = (grips) => {
+  syncGrips = grips;
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  ctx.lineWidth = 16;
+  ctx.strokeStyle = "#ffd34e";
+  ctx.beginPath();
+  ctx.arc(64, 64, 52, 0, 2 * Math.PI);
+  ctx.stroke();
+  syncHint = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(canvas), transparent: true, depthTest: false, depthWrite: false
+  }));
+  syncHint.name = "syncHint";
+  syncHint.renderOrder = 1001;
+  syncHint.visible = false;
+  syncHint.raycast = () => {};
+};
+
+const attachSyncHint = () => {
+  if (!syncHint || syncHint.parent) {
+    return;
+  }
+  for (const grip of syncGrips) {
+    const node = grip.getObjectByName(SYNC_NODE);
+    if (node) {
+      node.add(syncHint);
+      syncHint.position.set(0, 0.002, 0);
+      break;
+    }
+  }
+};
+
+const syncUpdate = (session) => {
+  for (const source of session.inputSources) {
+    if (!source || !source.gamepad || !pressed.hasOwnProperty(source.handedness)) {
+      continue;
+    }
+    const down = Boolean(source.gamepad.buttons[SYNC_BUTTON] && source.gamepad.buttons[SYNC_BUTTON].pressed);
+    if (down && !pressed[source.handedness]) {
+      resetSync();
+    }
+    pressed[source.handedness] = down;
+  }
+  if (syncHint) {
+    attachSyncHint();
+    syncHint.visible = isOutOfSync();
+    const pulse = 0.032 + 0.008 * Math.sin(performance.now() / 160);
+    syncHint.scale.set(pulse, pulse, 1);
+  }
+};
 
 const turnUpdate = () => {
   const session = Teleport.renderer.xr.getSession();
   if (!session) {
     return;
   }
+  const now = performance.now();
+  syncUpdate(session);
 
   for (const source of session.inputSources) {
-    if (!source || !source.handedness || !source.gamepad) {
+    if (!source || !source.handedness || !source.gamepad || !turnState[source.handedness]) {
+      continue;
+    }
+    const state = turnState[source.handedness];
+    const {axes} = source.gamepad;
+    // thumbstick is axes[2], axes[3] (axes[0], axes[1] is the touchpad, which Quest leaves at 0)
+    const x = axes[2] || 0;
+    const y = axes[3] || 0;
+
+    if (Math.abs(x) < 0.4 && y < 0.7) {
+      state.ready = true;
+      continue;
+    }
+    if (!state.ready && now - state.last < TURN_REPEAT_MS) {
       continue;
     }
 
-    if(source.handedness !== "right") {
+    if (Math.abs(x) >= 0.4 && Math.abs(x) > Math.abs(y)) {
+      turnBy(-Math.sign(x) * Math.PI / 4);
+    } else if (y >= 0.7 && !Teleport.holdingBook()) {
+      turnBy(Math.PI);
+    } else {
       continue;
     }
-
-    /*
-    Axes xr-standard Mapping Required
-    axes[0] Primary touchpad X No
-    axes[1] Primary touchpad Y No
-    axes[2] Primary thumbstick X No
-    axes[3] Primary thumbstick Y No
-    */
-
-    const axes = source.gamepad.axes.slice(0);
-    if(Math.abs(axes[2])<0.5) {
-      // ignore small joystick movements
-      continue;
-    }
-    if(Math.abs(axes[3])>0.3) {
-      // ignore oblique joystick movements
-      continue;
-    }
-    const {rotation} = Teleport.cameraRig;
-    Teleport.cameraRig.rotation.set(
-      rotation.x,
-      rotation.y + Math.PI/4*(1-2*(axes[2]>0.5)),
-      rotation.z
-    );
+    state.ready = false;
+    state.last = now;
   }
 };
 
@@ -110,11 +217,15 @@ export const update = (controller, floor) => {
   }
 };
 
+// index.js tells whether a book is being moved (the same stick then pushes and pulls it)
+export const setHoldingBook = (fn) => { Teleport.holdingBook = fn; };
+
 export const init = (scene, renderer, cameraRig) => {
   Teleport.cameraRig = cameraRig;
   Teleport.initialized = true;
   Teleport.renderer = renderer;
   Teleport.scene = scene;
+  Teleport.holdingBook = () => false;
   Teleport.teleportSpot = new THREE.Mesh(
     new THREE.CylinderBufferGeometry(0.1, 0.1, 0.02),
     new THREE.MeshBasicMaterial({color: "red"})

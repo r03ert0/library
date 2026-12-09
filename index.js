@@ -11,6 +11,11 @@ import {OrbitControls} from './node_modules/three/examples/jsm/controls/OrbitCon
 import {XRControllerModelFactory} from './node_modules/three/examples/jsm/webxr/XRControllerModelFactory.js';
 import {addRoom} from "./room.js";
 import * as planes from './planes.js';
+import * as Panel from './panel.js';
+import * as Selection from './selection.js';
+import * as Sections from './sections_vr.js';
+import * as Keyboard from './keyboard_vr.js';
+import * as Toolbox from './toolbox.js';
 
 let camera, cameraRig, controls, renderer, scene;
 let controller1, controller2;
@@ -118,30 +123,67 @@ const handleRightHandSelectEnd = (e) => {
   }
 };
 
+// What the squeeze is holding: one book, or every selected book at once (carried in a temporary group)
+let grabbed = null; // {objects, carrier, parent}
+
+const saveMoved = (obj) => {
+  const save = obj.userData.kind === "section"
+    ? Sections.save(obj)
+    : Books.updateDB(obj.userData.id, {position: obj.position.toArray(), rotation: obj.rotation.toArray()});
+  save.catch((err) => {
+    console.error("Could not save the position:", err.message);
+  });
+};
+
 const handleRightHandSqueezeStart = () => {
   if (Move.moving === true) {
     return;
   }
 
-  if (Books.selectedBook) {
-    Move.startMoving(Books.selectedBook, rightHand);
-  }
-};
+  // squeezing a movable panel (the keyboard) carries it
+  const panel = Panel.hoveredPanel();
+  if (!Books.selectedBook && panel && panel.draggable) {
+    grabbed = {objects: [], carrier: panel.mesh, parent: scene};
+    Move.startMoving(grabbed.carrier, rightHand);
 
-const handleRightHandSqueezeEnd = () => {
-  if (Move.moving === false) {
+    return;
+  }
+  if (!Books.selectedBook) {
     return;
   }
 
-  if (Books.selectedBook) {
-    Move.stopMoving(Books.selectedBook, Books.booksGroup);
-    Books.updateDB(Books.selectedBook.userData.id, {
-      position: Books.selectedBook.position.toArray(),
-      rotation: Books.selectedBook.rotation.toArray()
-    }).catch((err) => {
-      console.error("Could not save the book position:", err.message);
-    });
+  const target = Books.selectedBook;
+  const objects = Selection.has(target) && Selection.count() > 1 ? Selection.all() : [target];
+  if (objects.length === 1) {
+    grabbed = {objects, carrier: target, parent: Books.booksGroup};
+  } else {
+    // the group sits where the hovered book is, so that it is the one under the hand
+    const carrier = new THREE.Group();
+    carrier.position.copy(target.position);
+    Books.booksGroup.add(carrier);
+    for (const obj of objects) {
+      carrier.attach(obj);
+    }
+    grabbed = {objects, carrier, parent: Books.booksGroup};
   }
+  Move.startMoving(grabbed.carrier, rightHand);
+};
+
+const handleRightHandSqueezeEnd = () => {
+  if (Move.moving === false || !grabbed) {
+    return;
+  }
+
+  const {objects, carrier, parent} = grabbed;
+  grabbed = null;
+  Move.stopMoving(carrier, parent);
+  if (objects.length > 1) {
+    for (const obj of objects) {
+      Books.booksGroup.attach(obj);
+    }
+    Books.booksGroup.remove(carrier);
+  }
+  objects.forEach(saveMoved);
 };
 
 const handleLeftHandSelectStart = () => {};
@@ -167,6 +209,7 @@ const setRightHand = (controller) => {
 
 const setLeftHand = async (controller, controllerGrip) => {
   leftHand = controller;
+  Toolbox.attach(controllerGrip);
 
   leftHand.addEventListener( 'selectstart', handleLeftHandSelectStart);
   leftHand.addEventListener( 'selectend', handleLeftHandSelectEnd);
@@ -201,17 +244,26 @@ const updateTractor = () => {
   }
 
   const {name} = intersectionFunctions[prevIndexMin];
-  if (name === "books") {
-    Tractor.update(rightHand, Books.selectedBook);
+  if ((name === "books" || name === "ui") && grabbed) {
+    Tractor.update(rightHand, grabbed.carrier);
   }
 };
 
+let lastLoopError = -Infinity;
 const loop = (timestamp, frame) => {
   if (rightHand && leftHand) {
-    if(Move.moving === false) {
-      handleIntersections();
+    // an error in the interaction code must not stop the frame from being drawn
+    try {
+      if(Move.moving === false) {
+        handleIntersections();
+      }
+      handleUpdates();
+    } catch(err) {
+      if (timestamp - lastLoopError > 2000) {
+        lastLoopError = timestamp;
+        console.error("Interaction error:", err);
+      }
     }
-    handleUpdates();
   }
 
   if (frame) {
@@ -254,6 +306,7 @@ const initThree = async () => {
   renderer.setPixelRatio( window.devicePixelRatio );
   renderer.setSize( WIDTH, HEIGHT );
   renderer.xr.enabled = true;
+  window.renderer = renderer;
   renderer.localClippingEnabled = true;
   document.body.appendChild( renderer.domElement );
 
@@ -281,12 +334,16 @@ const initThree = async () => {
 
   // Books
   await Books.init(scene);
+  await Sections.init(Books.booksGroup, Books.sectionCall);
+  Keyboard.init(scene);
+  Toolbox.init(Books.booksGroup);
 
   // Tractor
   Tractor.init(renderer);
 
   // Teleport
   Teleport.init(scene, renderer, cameraRig);
+  Teleport.setHoldingBook(() => Move.moving === true);
 
   // Room planes
   planes.configure(THREE, scene, renderer);
@@ -297,10 +354,14 @@ const initThree = async () => {
    */
 
   // light for the controllers
-  const light = new THREE.PointLight( 0xffffff, 1, 100 );
+  // (the rest of the scene is unlit, so these only light the controller models)
+  const light = new THREE.HemisphereLight( 0xffffff, 0x9aa6b2, 1.6 );
   light.name = "light";
-  light.position.set( 0, 2, 0 );
   cameraRig.add( light );
+  const key = new THREE.DirectionalLight( 0xffffff, 1.4 );
+  key.name = "keyLight";
+  key.position.set( 0.5, 2, 1 );
+  cameraRig.add( key );
 
   // right hand
   const controllerModelFactory = new XRControllerModelFactory();
@@ -316,6 +377,7 @@ const initThree = async () => {
   controllerGrip2 = renderer.xr.getControllerGrip(1);
   controllerGrip2.add( controllerModelFactory.createControllerModel( controllerGrip2 ) );
   cameraRig.add(controllerGrip2);
+  Teleport.addSyncHint([controllerGrip1, controllerGrip2]);
 
   /**
    * Events
@@ -331,17 +393,38 @@ const initThree = async () => {
     getIntersection: () => Books.getIntersection(rightHand),
     intersectionStart: Books.intersectionStart,
     intersectionEnd: Books.intersectionEnd
+  }, {
+    name: "ui",
+    getIntersection: () => Panel.getIntersection(rightHand),
+    intersectionStart: Panel.intersectionStart,
+    intersectionEnd: Panel.intersectionEnd
   });
 
   // push update functions
   updateFunctions.push(
     () => { Teleport.update(rightHand, floor); },
+    () => { Books.update(); },
+    () => { Toolbox.update(); },
     () => { updateTractor(); }
   );
 
   // push right hand selectStart functions
   rightHandSelectStartFunctions.push( () => {
+    // the toolbox and the keyboard take the click first
+    if(prevIndexMin >= 0 && intersectionFunctions[prevIndexMin].name === "ui") {
+      return Panel.press();
+    }
+    // while the keyboard is open, the rest of the scene waits
+    if(Keyboard.isOpen()) {
+      return true;
+    }
     if(Books.selectedBook) {
+      // in select mode (and always for a section header) the trigger picks the object instead of opening it
+      if(Toolbox.getMode() === "select" || Books.selectedBook.userData.kind === "section") {
+        Selection.toggle(Books.selectedBook);
+
+        return true;
+      }
       const {userData: book} = Books.selectedBook;
       const {title, path, url} = book;
       console.log("open book:", title, path, url);
@@ -350,6 +433,10 @@ const initThree = async () => {
       return true;
     }
   }, () => {
+    // nothing is under the laser
+    if(prevIndexMin < 0) {
+      return false;
+    }
     const {name} = intersectionFunctions[prevIndexMin];
     if(name === "teleport") {
       Teleport.jump();

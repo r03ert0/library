@@ -1,45 +1,240 @@
 <!doctype html>
-<html>
-  <head>
-    <title>Viewer</title>
-    <style>
-      html, body {
-        width: 100%;
-        height: 100%;
-        margin: 0;
-        font-family: sans-serif;
-      }
-      #waiting {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        border: thin solid gray;
-        padding: 2rem;
-        transform: translate( -50%, -50% );
-        text-align: center;
-      }
-      #tools {
-        display: none;
-        height: 32px;
-      }
-      #content {
-        width: 100%;
-        height: calc(100% - 32px);
-      }
-    </style>
-  </head>
-  <body>
-    <div id="waiting">
-      <h2>Waiting for books</h2>
-      <span style="font-size: 64px">📚</span>
+<html lang="en" data-theme="day">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e4e9ed">
+  <title>Library reader</title>
+  <link href="viewer-theme.css" rel="stylesheet">
+  <link href="viewer.css" rel="stylesheet">
+  <script>
+    // a book is named in the address: start on the loading screen, not on "Waiting for a book"
+    if (/[?&](file|path|url)=/.test(location.search)) { document.documentElement.dataset.opening = ""; }
+  </script>
+</head>
+<body>
+  <!-- icon sprite: static markup, used with <use href="#i-..."> -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6" /></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6" /></symbol>
+    <symbol id="i-contents" viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h9" /></symbol>
+    <symbol id="i-display" viewBox="0 0 24 24"><path d="M4 18l4.5-12L13 18M5.8 14h5.4M15 18l3-8 3 8M16 16h4" /></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12" /></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M6 12h12M12 6v12" /></symbol>
+    <symbol id="i-jump" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z" /></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 4h12v12l-4 4H6zM14 20v-4h4M9 9h6M9 13h3" /></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
+  </svg>
+
+  <div id="app" data-state="waiting" data-chrome="on" data-kind="">
+
+    <main id="stage">
+      <iframe id="viewer" title="Book" hidden></iframe>
+    </main>
+
+    <!-- states -->
+    <section id="waiting" class="state" aria-live="polite">
+      <div class="state__body">
+        <svg class="shelf" viewBox="0 0 220 120" aria-hidden="true" focusable="false">
+          <line class="shelf__board" x1="8" y1="104" x2="212" y2="104" />
+          <rect class="shelf__book" x="28" y="34" width="22" height="70" />
+          <rect class="shelf__book" x="54" y="22" width="26" height="82" />
+          <rect class="shelf__book" x="84" y="40" width="18" height="64" />
+          <g class="shelf__pulled">
+            <rect class="shelf__book" x="106" y="28" width="24" height="76" />
+            <line class="shelf__band" x1="106" y1="44" x2="130" y2="44" />
+            <line class="shelf__band" x1="106" y1="50" x2="130" y2="50" />
+          </g>
+          <rect class="shelf__book" x="134" y="46" width="20" height="58" />
+          <rect class="shelf__book" x="158" y="30" width="28" height="74" />
+        </svg>
+        <h1 class="state__title">Waiting for a book</h1>
+        <p class="state__text">Choose a book in the VR room and press the trigger. It opens here.</p>
+        <p class="status" id="connection" data-connection="connecting">
+          <span class="status__dot" aria-hidden="true"></span>
+          <span id="connectionText">Connecting to the library</span>
+        </p>
+        <a class="textlink" href="/list.html">Browse the book list instead</a>
+      </div>
+    </section>
+
+    <section id="loading" class="state" aria-live="polite">
+      <div class="state__body">
+        <img class="loading__cover" id="loadingCover" alt="" hidden>
+        <h1 class="state__title state__title--book" id="loadingTitle">Opening book</h1>
+        <p class="state__authors" id="loadingAuthors"></p>
+        <p class="state__text" id="loadingText">Fetching the file from the library.</p>
+        <div class="meter" aria-hidden="true"><span></span></div>
+      </div>
+    </section>
+
+    <section id="problem" class="state" role="alert">
+      <div class="state__body">
+        <h1 class="state__title" id="problemTitle">This book did not open</h1>
+        <p class="state__text" id="problemText"></p>
+        <p class="state__path" id="problemPath"></p>
+        <div class="state__actions">
+          <button type="button" class="btn btn--solid" id="problemRetry">Try again</button>
+          <a class="btn" id="problemBack" href="/list.html">Back to the list</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- chrome: summoned by a tap in the middle of the page, a key press or the mouse near an edge -->
+    <header id="top" class="chrome chrome--top">
+      <button type="button" class="icon" id="back" aria-label="Back to the list">
+        <svg><use href="#i-back" /></svg>
+      </button>
+      <div class="titleblock">
+        <h1 class="titleblock__title" id="bookTitle">Library reader</h1>
+        <p class="titleblock__sub" id="bookAuthors"></p>
+      </div>
+      <button type="button" class="icon" id="notesBtn" aria-label="Notes" aria-expanded="false" aria-controls="notesPanel">
+        <svg><use href="#i-note" /></svg>
+        <span class="badge" id="notesBadge" hidden></span>
+      </button>
+      <button type="button" class="icon" id="contentsBtn" aria-label="Contents" aria-expanded="false" aria-controls="contentsPanel" hidden>
+        <svg><use href="#i-contents" /></svg>
+      </button>
+      <button type="button" class="icon" id="displayBtn" aria-label="Display settings" aria-expanded="false" aria-controls="displayPanel">
+        <svg><use href="#i-display" /></svg>
+      </button>
+    </header>
+
+    <div class="ribbon-slot">
+        <button type="button" class="ribbon" id="ribbon" aria-label="Set bookmark here" aria-pressed="false">
+          <span class="ribbon__label" id="ribbonLabel">Mark</span>
+        </button>
     </div>
-    <div id="tools">
-      <button onclick="setBookmark()">Set bookmark</button>
-      <button id="goToBookmark" onclick="goToBookmark()">Go to bookmark</button>
-      <button onclick="notes()">Notes</button>
+
+    <footer id="dock" class="chrome chrome--dock">
+      <div class="dock__row dock__row--scrub">
+        <button type="button" class="icon" id="prev" aria-label="Previous page">
+          <svg><use href="#i-prev" /></svg>
+        </button>
+        <div class="scrub">
+          <input type="range" id="scrub" min="1" max="1" step="1" value="1" aria-label="Position in the book">
+          <span class="scrub__tick" id="scrubTick" hidden></span>
+        </div>
+        <button type="button" class="icon" id="next" aria-label="Next page">
+          <svg><use href="#i-next" /></svg>
+        </button>
+      </div>
+      <div class="dock__row dock__row--tools">
+        <button type="button" class="btn btn--quiet" id="goto" disabled>
+          <svg><use href="#i-jump" /></svg>
+          <span id="gotoLabel">No bookmark yet</span>
+        </button>
+        <p class="dock__where" id="where" aria-live="off"></p>
+        <div class="fit" id="fit" role="group" aria-label="View" hidden>
+          <button type="button" class="seg" id="viewA" aria-pressed="false">Page</button>
+          <button type="button" class="seg" id="viewB" aria-pressed="false">Width</button>
+          <button type="button" class="icon icon--small" id="zoomOut" aria-label="Zoom out">
+            <svg><use href="#i-minus" /></svg>
+          </button>
+          <span class="fit__zoom" id="zoomLabel">100%</span>
+          <button type="button" class="icon icon--small" id="zoomIn" aria-label="Zoom in">
+            <svg><use href="#i-plus" /></svg>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+    <div id="ledger" aria-hidden="true">
+      <div class="ledger__rule"><span class="ledger__fill" id="ledgerFill"></span><span class="ledger__tick" id="ledgerTick" hidden></span><span id="ledgerNotes"></span></div>
+      <p class="ledger__text"><span id="ledgerLeft"></span><span id="ledgerRight"></span></p>
     </div>
-    <div id="content">
-    </div>
-    <script src="viewer.js"></script>
-  </body>
+
+    <!-- marks in the margin: the notes written on the page being read -->
+    <button type="button" class="margin" id="margin" hidden></button>
+
+    <!-- panels -->
+    <section id="displayPanel" class="panel" role="dialog" aria-label="Display settings" hidden>
+      <h2 class="panel__title">Display</h2>
+      <div class="field">
+        <span class="field__name" id="themeName">Page colour</span>
+        <div class="themes" role="radiogroup" aria-labelledby="themeName">
+          <button type="button" class="theme" data-theme-choice="day" role="radio" aria-checked="false"><span class="theme__chip"></span>Day</button>
+          <button type="button" class="theme" data-theme-choice="sepia" role="radio" aria-checked="false"><span class="theme__chip"></span>Sepia</button>
+          <button type="button" class="theme" data-theme-choice="night" role="radio" aria-checked="false"><span class="theme__chip"></span>Night</button>
+        </div>
+      </div>
+      <div class="field" data-only="epub">
+        <span class="field__name" id="sizeName">Text size</span>
+        <div class="stepper">
+          <button type="button" class="icon" id="sizeDown" aria-label="Smaller text"><svg><use href="#i-minus" /></svg></button>
+          <span class="stepper__value" id="sizeValue">100%</span>
+          <button type="button" class="icon" id="sizeUp" aria-label="Larger text"><svg><use href="#i-plus" /></svg></button>
+        </div>
+      </div>
+      <div class="field" data-only="epub">
+        <span class="field__name" id="faceName">Typeface</span>
+        <div class="themes" role="radiogroup" aria-labelledby="faceName">
+          <button type="button" class="theme theme--face" data-face-choice="serif" role="radio" aria-checked="false">Serif</button>
+          <button type="button" class="theme theme--face" data-face-choice="sans" role="radio" aria-checked="false">Sans</button>
+        </div>
+      </div>
+      <p class="panel__hint" data-only="fixed">PDF and DjVu pages keep their own layout. Page colour changes the surround and dims the page.</p>
+    </section>
+
+    <section id="contentsPanel" class="panel panel--contents" role="dialog" aria-label="Contents" hidden>
+      <h2 class="panel__title">Contents</h2>
+      <ol class="toc" id="toc"></ol>
+    </section>
+
+    <section id="notesPanel" class="panel panel--notes" role="dialog" aria-label="Notes" hidden>
+      <div class="notes__head">
+        <h2 class="panel__title">Notes</h2>
+        <button type="button" class="btn btn--quiet" id="notesCopy" title="Copy the notes that match the marks chosen below, from the whole book">Copy as Markdown</button>
+      </div>
+
+      <div class="seg-group seg-group--tabs" id="noteScope" role="radiogroup" aria-label="Show">
+        <button type="button" class="seg" data-scope="page" role="radio" aria-checked="true"></button>
+        <button type="button" class="seg" data-scope="book" role="radio" aria-checked="false"></button>
+        <button type="button" class="seg" data-scope="all" role="radio" aria-checked="false"></button>
+      </div>
+      <div class="filterbar">
+        <span class="filterbar__label" id="noteFilterLabel">Only show</span>
+        <div class="filter" id="noteFilter" role="group" aria-labelledby="noteFilterLabel"></div>
+      </div>
+      <p class="filterstate" id="noteFilterState" hidden>
+        <span id="noteFilterText"></span>
+        <button type="button" class="linkbtn" id="noteFilterClear">Show all marks</button>
+      </p>
+
+      <div class="notes__scroll" id="noteScroll">
+        <ol class="notelist" id="noteList"></ol>
+        <p class="panel__hint" id="noteEmpty" hidden></p>
+      </div>
+
+      <form id="noteForm" class="noteform" novalidate>
+        <p class="noteform__title" id="noteFormTitle">New note</p>
+        <div class="noteform__more">
+          <div class="seg-group" id="noteAnchor" role="radiogroup" aria-label="Attach the note to">
+            <button type="button" class="seg" data-anchor="keep" role="radio" aria-checked="false" hidden></button>
+            <button type="button" class="seg" data-anchor="here" role="radio" aria-checked="true"></button>
+            <button type="button" class="seg" data-anchor="book" role="radio" aria-checked="false">Whole book</button>
+          </div>
+          <div class="marks" id="noteMarks"></div>
+        </div>
+        <div class="noteform__line">
+          <label class="sr" for="noteText">Note</label>
+          <textarea id="noteText" rows="1" maxlength="20000" placeholder="Write a note"></textarea>
+          <button type="submit" class="btn btn--accent" id="noteSave">Add</button>
+        </div>
+        <p class="noteform__error" id="noteError" role="alert" hidden></p>
+        <div class="noteform__more noteform__row">
+          <button type="button" class="btn btn--quiet" id="noteOutline" hidden>Start a summary</button>
+          <span class="grow"></span>
+          <button type="button" class="btn" id="noteCancel" hidden>Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script src="viewer.js"></script>
+</body>
 </html>

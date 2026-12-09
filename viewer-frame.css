@@ -1,0 +1,50 @@
+/* viewer-frame.css: skin for the vendored pdf.js and DjVu.js viewers.
+   The shell injects this file into their documents. It hides their native
+   toolbars (the shell drives them through their JS APIs) and sets the
+   surface around the page. Nothing in the vendored code is edited. */
+
+html, body {
+  background: var(--surround) !important;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* ---------- pdf.js ---------- */
+
+#toolbarContainer, #sidebarContainer, #secondaryToolbar, #loadingBar,
+#viewerContainer ~ #dialogContainer, .toolbar, #sidebarResizer {
+  display: none !important;
+}
+#outerContainer, #mainContainer { background: var(--surround) !important; }
+#viewerContainer {
+  top: 0 !important;
+  background: var(--surround) !important;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule) transparent;
+}
+/* "Page" view: each page fills the view and flicks settle on a page */
+html.reader-paged #viewerContainer { scroll-snap-type: y proximity; }
+html.reader-paged #viewerContainer #viewer .page { scroll-snap-align: center; }
+#viewerContainer #viewer .page {
+  border: 0 !important;
+  border-image: none !important;
+  margin: 12px auto !important;
+  background-color: var(--page) !important;
+  box-shadow: 0 0 0 1px var(--rule), 0 6px 24px rgba(10, 20, 40, 0.14);
+}
+#viewerContainer #viewer .page .canvasWrapper canvas { filter: var(--page-filter); }
+#viewerContainer #viewer .page .loadingIcon { display: none; }
+.textLayer ::selection { background: rgba(246, 221, 107, 0.55); }
+#errorWrapper { display: none !important; }
+
+/* ---------- DjVu.js (styled-components, hashed class names) ---------- */
+
+[class*="Toolbar__Root"] { display: none !important; }
+[class*="Main__PageZone"] { bottom: 0 !important; background: var(--surround) !important; }
+[class*="Main__PageZone"], [class*="Main__PageZone"] * { scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
+[class*="ImageBlock"] { background: var(--surround) !important; }
+[class*="ImageBlock"] img, [class*="ImageBlock"] canvas {
+  filter: var(--page-filter);
+  box-shadow: 0 0 0 1px var(--rule), 0 6px 24px rgba(10, 20, 40, 0.14);
+}

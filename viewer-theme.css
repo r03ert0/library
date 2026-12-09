@@ -1,0 +1,45 @@
+/* viewer-theme.css: colour tokens shared by the reader shell (viewer.html)
+   and the three content frames (pdf, djvu, epub). Themes are chosen with
+   data-theme on <html>. The shell copies the attribute into each frame. */
+
+:root {
+  color-scheme: light;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --sans: "Avenir Next", "Helvetica Neue", "Segoe UI", system-ui, sans-serif;
+  --marker: #f6dd6b;
+  --danger: #a3271f;
+
+  /* day: the list page's paper and ink */
+  --surround: #e4e9ed;
+  --page: #f6f7f5;
+  --text: #14284b;
+  --text-soft: #52627a;
+  --rule: #c9d2db;
+  --chrome: #fafbfa;
+  --focus: #2a5bd7;
+  --page-filter: none;
+}
+
+:root[data-theme="sepia"] {
+  --surround: #d9ccb0;
+  --page: #f2e8d2;
+  --text: #3a2f24;
+  --text-soft: #6b5c49;
+  --rule: #cdbf9f;
+  --chrome: #f7efdc;
+  --focus: #1f4fbf;
+  --page-filter: sepia(0.28) brightness(0.97);
+}
+
+:root[data-theme="night"] {
+  color-scheme: dark;
+  --surround: #0c1017;
+  --page: #151b26;
+  --text: #cfd8e6;
+  --text-soft: #8b99ae;
+  --rule: #2a3444;
+  --chrome: #171e2b;
+  --focus: #8fb0ff;
+  --danger: #ff9a8f;
+  --page-filter: brightness(0.8) contrast(1.05);
+}

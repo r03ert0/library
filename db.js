@@ -10,7 +10,7 @@ const COLLECTION = "library";
 
 let clientPromise;
 
-const collection = async () => {
+const collectionOf = async (name) => {
   if (!clientPromise) {
     clientPromise = MongoClient.connect(MONGO_URL);
     // allow a retry on the next call if the connection fails
@@ -18,8 +18,10 @@ const collection = async () => {
   }
   const client = await clientPromise;
 
-  return client.db(DB_NAME).collection(COLLECTION);
+  return client.db(DB_NAME).collection(name);
 };
+
+const collection = () => collectionOf(COLLECTION);
 
 /**
  * Query ids arrive from the browser as strings: convert them to ObjectId
@@ -61,6 +63,17 @@ const update = async (query, update, options = {}) => {
     : col.replaceOne(castId(query), update, options);
 };
 
-const remove = async (query) => (await collection()).deleteMany(castId(query));
+// removing books removes their notes too
+const remove = async (query) => {
+  const col = await collection();
+  const q = castId(query);
+  const ids = (await col.find(q, {projection: {_id: 1}}).toArray()).map((b) => b._id);
+  const result = await col.deleteMany(q);
+  if (ids.length) {
+    await (await collectionOf("notes")).deleteMany({book: {$in: ids}});
+  }
 
-module.exports = {find, findOne, insert, update, remove};
+  return result;
+};
+
+module.exports = {find, findOne, insert, update, remove, collectionOf, ObjectId};
