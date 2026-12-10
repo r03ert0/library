@@ -85,6 +85,21 @@ const _name = (book) => {
     return file.replace(/\.[a-z0-9]+$/i, "") || "Untitled";
 };
 
+// The year of the edition: from the details, or else from a file name that starts with it ("2024Author;Title.pdf")
+const _year = (book) => {
+    const known = Number(book.year) || Number(String(book.publishedDate || "").slice(0, 4));
+    if (known >= 1000 && known <= 2999) {
+        return known;
+    }
+    const file = (book.path || book.url || "").split(/[?#]/)[0].split("/").pop();
+    const m = /^(1[4-9]\d\d|20\d\d)(?!\d)/.exec(file);
+
+    return m ? Number(m[1]) : 0;
+};
+
+// When a book was added (the server sends it, from the creation time of the book's database record)
+const _addedAt = (book) => Date.parse(book.added || "") || 0;
+
 const _pages = (count) => `${count} ${count === 1 ? "page" : "pages"}`;
 
 const _compare = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
@@ -445,6 +460,32 @@ const _searchGoogleBooks = async(terms) => {
 };
 
 /**
+ * How close a found title is to the searched one, from 0 to 1: the shared words over the words of the longer of the
+ * two, articles left out. A subtitle does not count against a match (the part before ":" is compared too).
+ */
+const _titleCloseness = (wanted, title) => {
+    const words = (text) => new Set(String(text || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        .split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "le", "la", "les", "el", "der", "die", "das"].includes(w)));
+    const want = words(wanted);
+    if (!want.size) {
+        return 0;
+    }
+    const score = (text) => {
+        const have = words(text);
+        let shared = 0;
+        for (const w of want) {
+            if (have.has(w)) {
+                shared++;
+            }
+        }
+
+        return have.size ? shared / Math.max(want.size, have.size) : 0;
+    };
+
+    return Math.max(score(title), score(String(title || "").split(":")[0]));
+};
+
+/**
  * Search Open Library (openlibrary.org) and give the matches the same shape as Google Books volumes.
  */
 const _searchOpenLibrary = async(title, authors) => {
@@ -475,7 +516,15 @@ const _searchOpenLibrary = async(title, authors) => {
             ask(strict),
             ask({ q: [title, authors].filter(Boolean).join(" ") }).catch(() => [])
         ]);
-        const docs = strictDocs.length ? strictDocs : looseDocs;
+        // both lists together, the closest titles first (Open Library's own order puts word matches like
+        // "Abstracts of ... Brain ..." before "Brain Abstracted")
+        const seen = new Set();
+        const docs = [...strictDocs, ...looseDocs]
+            .filter((d) => d.title && !seen.has(d.key) && seen.add(d.key))
+            .map((d, i) => ({ d, i, closeness: title ? _titleCloseness(title, d.title) : 0 }))
+            .sort((a, b) => b.closeness - a.closeness || a.i - b.i)
+            .slice(0, 20)
+            .map((x) => x.d);
         const items = docs.filter((d) => d.title).map((d) => {
             const isbn = (d.isbn || []).find((x) => x.length === 13) || (d.isbn || []).find((x) => x.length === 10);
             const volumeInfo = { title: d.title, authors: d.author_name || [] };
@@ -1035,9 +1084,13 @@ const _row = (book, terms) => {
     open.addEventListener("click", () => { openBook(book); });
     heading.appendChild(open);
     text.appendChild(heading);
+    const year = _year(book);
     if (authors) {
         const p = _el("p", undefined, { class: "book__authors" });
         p.appendChild(_highlight(authors, terms));
+        if (year) {
+            p.appendChild(document.createTextNode(` · ${year}`));
+        }
         text.appendChild(p);
     } else {
         text.appendChild(_el("p", "Details not matched yet", { class: "book__authors book__authors--missing" }));
@@ -1077,6 +1130,19 @@ const _sorted = (list) => {
 
             return _compare(sa, sb) || _compare(_name(a), _name(b));
         });
+    } else if (sortOrder === "year") {
+        // oldest first; books without a year go last
+        sorted.sort((a, b) => {
+            const [ya, yb] = [_year(a), _year(b)];
+            if (!ya !== !yb) {
+                return ya ? -1 : 1;
+            }
+
+            return ya - yb || _compare(_name(a), _name(b));
+        });
+    } else {
+        // added: the newest first (a stable sort keeps the database order for books without a date)
+        sorted.sort((a, b) => _addedAt(b) - _addedAt(a));
     }
 
     return sorted;
@@ -1193,7 +1259,7 @@ const _buildPage = () => {
         render();
     });
     const sort = _el("div", undefined, { class: "sort", role: "group", "aria-label": "Sort books by" });
-    for (const [name, label] of [["added", "Added"], ["title", "Title"], ["authors", "Author"]]) {
+    for (const [name, label] of [["added", "Added"], ["title", "Title"], ["authors", "Author"], ["year", "Year"]]) {
         const button = _button(label, "sort__option", () => { setOrder(name); });
         sortEls[name] = button;
         sort.appendChild(button);
@@ -1215,7 +1281,7 @@ const _buildPage = () => {
 };
 
 const init = async(requestedOrder) => {
-    if (requestedOrder === "title" || requestedOrder === "authors") {
+    if (["title", "authors", "year"].includes(requestedOrder)) {
         sortOrder = requestedOrder;
     }
     _buildPage();

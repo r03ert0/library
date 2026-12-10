@@ -249,6 +249,10 @@ const queryAllBooks = async () => {
   await relink.scanWithin(books, 1500);
 
   for (const book of books) {
+    // when the book was added (the creation time inside its ObjectId); the id itself is not sent
+    if (book._id && typeof book._id.getTimestamp === "function") {
+      book.added = book._id.getTimestamp().toISOString();
+    }
     delete book._id;
     delete book.fileBookmark; // 1.4 KB each, and of no use to the list
   }

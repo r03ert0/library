@@ -319,6 +319,7 @@ button, input { font: inherit; color: inherit; }
   gap: 1rem;
   max-height: calc(100vh - 3rem);
   padding: 1.5rem;
+  overflow-y: auto; /* when the window is too short for the whole dialog */
 }
 
 .dialog__title {
@@ -369,7 +370,8 @@ button, input { font: inherit; color: inherit; }
 .results {
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  flex: 0 0 auto;
+  max-height: max(14rem, 45vh); /* room for at least three matches; more scroll inside the list */
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -380,7 +382,7 @@ button, input { font: inherit; color: inherit; }
 
 .results[hidden] { display: none; }
 
-.result { border-bottom: 1px solid var(--rule); }
+.result { flex: 0 0 auto; border-bottom: 1px solid var(--rule); }
 .result:last-child { border-bottom: 0; }
 
 .result__label {
