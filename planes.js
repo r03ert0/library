@@ -39,9 +39,8 @@ export const processAnchors = (timestamp, frame) => {
           } else {
             anchorContext.mesh.visible = false;
           }
-        } else {
-          console.error("New anchors should be processed in a createAnchor(...).then() promise");
         }
+        // other anchors (the room anchor of anchor_vr.js) are not drawn here: nothing to do
       });
     }
 };
@@ -70,6 +69,17 @@ const createGeometryFromPolygon = (polygon) => {
     return geometry;
 };
 
+// How visible each kind of plane is (Quest gives `semanticLabel`); the ceiling is the faintest, since books
+// are often placed high. Anything else (table, door, unknown) uses `other`.
+const PLANE_OPACITY = {ceiling: 0.06, wall: 0.15, floor: 0.25, other: 0.2};
+const materialFor = (plane) => {
+  const material = planeMaterials[planeId % planeMaterials.length].clone();
+  const label = String(plane.semanticLabel || "").toLowerCase();
+  material.opacity = PLANE_OPACITY[label] !== undefined ? PLANE_OPACITY[label] : PLANE_OPACITY.other;
+
+  return material;
+};
+
 let planeId = 1;
 let allPlanes = new Map();
 export const processPlanes = (timestamp, frame) => {
@@ -83,6 +93,8 @@ export const processPlanes = (timestamp, frame) => {
         console.debug("Plane no longer tracked, id=" + planeContext.id);
 
         scene.remove(planeContext.mesh);
+        planeContext.mesh.geometry.dispose();
+        planeContext.mesh.material.dispose();
       }
     });
 
@@ -108,11 +120,11 @@ export const processPlanes = (timestamp, frame) => {
         
         // Create geometry:
         const geometry = createGeometryFromPolygon(plane.polygon);
-        planeMesh = new THREE.Mesh(geometry,
-          planeMaterials[planeId % planeMaterials.length]
-        );
-        
+        planeMesh = new THREE.Mesh(geometry, materialFor(plane));
         planeMesh.matrixAutoUpdate = false;
+        // drawn before the other transparent things (section signs), and never hiding what is behind it
+        planeMesh.renderOrder = -1;
+        planeMesh.raycast = () => {};
 
         scene.add(planeMesh);
 
@@ -171,11 +183,14 @@ export const configure = (aTHREE, aScene, aRendered) => {
     gridTexture.wrapS = THREE.RepeatWrapping;
     gridTexture.wrapT = THREE.RepeatWrapping;
   
+    // faint, and never written to the depth buffer: books and signs behind a plane (above the ceiling,
+    // beyond a wall) stay visible through it
     const createPlaneMaterial = (params) => 
     new THREE.MeshBasicMaterial(Object.assign(params, {
       map: gridTexture,
-      opacity: 0.6,
+      opacity: 0.25,
       transparent: true,
+      depthWrite: false,
     }));
     planeMaterials.push(createPlaneMaterial({color: 0xff0000}));
     planeMaterials.push(createPlaneMaterial({color: 0x00ff00}));

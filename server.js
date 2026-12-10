@@ -272,7 +272,8 @@ const startServer = (options = {}) => {
   hubMode = options.hub !== undefined ? Boolean(options.hub) : process.env.HUB === "1";
   library.setHubMode(hubMode);
   const hub = hubMode ? createHub({trustProxy: process.env.HUB_TRUST_PROXY === "1"}) : null;
-  const hubUrl = options.hubUrl || process.env.HUB_URL;
+  // an explicit `hubUrl` (even undefined: the desktop app checked the value and dropped it) wins over the environment
+  const hubUrl = "hubUrl" in options ? options.hubUrl : process.env.HUB_URL;
   const params = {
     host: options.host || process.env.HOST || "127.0.0.1",
     port: options.port || Number(process.env.PORT) || 8080,
@@ -327,7 +328,15 @@ const startServer = (options = {}) => {
       }
     });
   }
-  const host = hubUrl ? startHost({hubUrl}) : null;
+  let host = null;
+  if (hubUrl) {
+    // a broken host setup (bad address, unreadable key) must not take the local library down with it
+    try {
+      host = startHost({hubUrl});
+    } catch(err) {
+      console.log(`host: not connecting to the hub (${err.message})`);
+    }
+  }
 
   // Last resort only: log rejections nobody handled, instead of crashing silently.
   // Installed here (once) and not in app.js so that the desktop app gets it too.

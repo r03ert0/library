@@ -87,7 +87,7 @@ In the 3D room the right laser selects. In "Open" mode the trigger on a book ope
   visitor (browser, headset, tablet) ──https──▶ hub ◀──websocket, dialed out── host (your laptop, with the books)
 ```
 
-- The **host** is a normal library server started with `HUB_URL`. It opens an outgoing websocket to the hub, so it needs no open port. It authenticates with an ed25519 key (`~/.library/host-key.json`, created on first run, never shared).
+- The **host** is a normal library server started with `HUB_URL`. It opens an outgoing websocket to the hub, so it needs no open port. It authenticates with an ed25519 key (`~/.library/host-key.json`, created on first run, never shared). The key is the host's identity on the hub: if the file exists but cannot be read, the host does not replace it (that would change the host id and break every invitation link) and stays off the hub until the file is fixed or deleted; the local library keeps working.
 - The **hub** (`HUB=1`) keeps one connection per host and relays requests. Hub URLs are `/h/<hostId>/...`. The host id is shown in the host's log and in the links the token tool prints.
 - The **host decides everything**: it checks every request against its tokens. The hub holds no secrets and cannot give access by itself.
 
@@ -163,6 +163,7 @@ MONGO_DB_NAME=library_test_tmp node --test tokens.spec.js
 MONGO_DB_NAME=library_test_tmp node --test relay.spec.js
 node --test align.spec.js
 MONGO_DB_NAME=library_test_tmp node --test layouts.spec.js
+MONGO_DB_NAME=library_test_tmp node --test host.spec.js
 MONGO_DB_NAME=library_test_tmp node --test bookmarks.spec.js
 node --test identifiers.spec.js
 MONGO_DB_NAME=library_test_tmp node --test identify.spec.js

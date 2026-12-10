@@ -10,6 +10,7 @@ import {
 } from './node_modules/three/build/three.module.js';
 import {roundedRect, THEME, FONT} from './panel.js';
 import * as Selection from './selection.js';
+import {isUnsaved} from './books_vr.js';
 
 const HEIGHT = 0.16; // meters
 const CANVAS_HEIGHT = 192;
@@ -78,6 +79,8 @@ const create = ({id, title, position, rotation}) => {
 const find = (id) => signs.get(id);
 
 const dispose = (mesh) => {
+  // it may be carried right now: the release must not put it back (index.js checks this mark)
+  mesh.userData.removed = true;
   Selection.deselect(mesh);
   signs.delete(mesh.userData.id);
   if (mesh.parent) {
@@ -125,6 +128,11 @@ const resync = async () => {
       dispose(mesh);
     }
     for (const section of list) {
+      // a sign whose move is still being saved keeps the place it has here (it would jump back, and a retry
+      // would then send the old place)
+      if (find(section.id) && isUnsaved("section", section.id)) {
+        continue;
+      }
       applyRemote({action: find(section.id) ? "edit" : "add", section});
     }
   } catch(err) {

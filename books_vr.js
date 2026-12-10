@@ -73,6 +73,34 @@ const setWriteState = (write, ownerNow, guest) => {
   }
 };
 
+// A request on the local websocket. It fails at once when the socket is not open (a closed socket drops what it is
+// given without an error) and after CALL_TIMEOUT_MS without an answer, so that nothing waits forever.
+const CALL_TIMEOUT_MS = 30000;
+const wsCall = (callbackId, text, resolve, reject) => {
+  if (!ws || ws.readyState !== 1) {
+    reject(new Error("No connection to the server"));
+
+    return;
+  }
+  const timer = setTimeout(() => {
+    if (callStack[callbackId]) {
+      delete callStack[callbackId];
+      reject(new Error("No answer from the server"));
+    }
+  }, CALL_TIMEOUT_MS);
+  callStack[callbackId] = {
+    resolve: (value) => {
+      clearTimeout(timer);
+      resolve(value);
+    },
+    reject: (err) => {
+      clearTimeout(timer);
+      reject(err);
+    }
+  };
+  ws.send(text);
+};
+
 const dbCall = (fn, args) => new Promise((resolve, reject) => {
   if (readOnly) {
     reject(new Error("This library is read-only here"));
@@ -80,8 +108,7 @@ const dbCall = (fn, args) => new Promise((resolve, reject) => {
     return;
   }
   const callbackId = randomString();
-  callStack[callbackId] = {resolve, reject};
-  ws.send(`db ${callbackId} ${fn} ${JSON.stringify(args)}`);
+  wsCall(callbackId, `db ${callbackId} ${fn} ${JSON.stringify(args)}`, resolve, reject);
 });
 
 // section headers (see sections_vr.js): same round trip, other message
@@ -117,8 +144,7 @@ export const sectionCall = (op, input = {}) => new Promise((resolve, reject) => 
     return;
   }
   const callbackId = randomString();
-  callStack[callbackId] = {resolve, reject};
-  ws.send(`section ${callbackId} ${op} ${JSON.stringify(input)}`);
+  wsCall(callbackId, `section ${callbackId} ${op} ${JSON.stringify(input)}`, resolve, reject);
 });
 
 const websocketMessage = (msg) => {
@@ -640,6 +666,20 @@ export const onSaveChange = (fn) => {
 };
 // {pending, failed}: moves not saved yet, moves given up after MAX_TRIES
 export const saveState = () => ({pending: unsaved.size + localPending, failed: failedSaves});
+// a move of this object is still on its way (sections_vr.js must not put it back to the saved place meanwhile)
+export const isUnsaved = (k, id) => unsaved.has(`${k}:${id}`);
+// an object that was removed (by somebody else) while it was carried: nothing to save any more
+export const forget = (obj) => {
+  carried.delete(obj);
+  incoming.delete(obj);
+  const key = `${kindOf(obj)}:${obj.userData.id}`;
+  const entry = unsaved.get(key);
+  if (entry && entry.obj === obj) {
+    clearTimeout(entry.retryTimer);
+    unsaved.delete(key);
+    saveChanged();
+  }
+};
 
 const enqueue = (msg) => {
   // a newer final move of the same object (an undo, a second move) replaces the one still waiting
@@ -663,6 +703,8 @@ const resend = (key) => {
   if (carried.has(entry.obj)) {
     return; // carried again: its next release sends it
   }
+  clearTimeout(entry.retryTimer);
+  entry.retryTimer = null;
   entry.tries += 1;
   if (entry.tries > MAX_TRIES) {
     console.error("The move could not be saved:", key);
@@ -810,15 +852,25 @@ const onShared = (m) => {
     const key = keyOf(m);
     const entry = unsaved.get(key);
     // only the answer to the move last sent: a newer one of the same object may be waiting
-    if (!entry || finals.some((f) => keyOf(f) === key) || (m.p && !near(m.p, entry.msg.p, 3))) {
+    // (the hub answers with the position and rotation it was given; an older hub only with the position)
+    if (!entry || finals.some((f) => keyOf(f) === key) || (m.p && !near(m.p, entry.msg.p, 3)) ||
+      (Array.isArray(m.r) && !near(m.r, entry.msg.r, 3))) {
       return;
     }
-    if (m.t === "saved") {
+    if (m.t === "saved" || m.status === 404) {
+      // saved, or the object no longer exists on the host (removed by somebody else): nothing more to do
+      clearTimeout(entry.retryTimer);
       unsaved.delete(key);
       saveChanged();
-    } else {
+    } else if (!entry.retryTimer) {
+      // one retry at a time, however many refusals arrive (a move sent twice is refused twice)
       console.warn("The host did not save the move, sending it again:", m.k, m.id, m.status);
-      setTimeout(() => resend(key), RETRY_MS * 2 ** Math.min(entry.tries, 7));
+      entry.retryTimer = setTimeout(() => {
+        entry.retryTimer = null;
+        if (unsaved.get(key) === entry) {
+          resend(key);
+        }
+      }, RETRY_MS * 2 ** Math.min(entry.tries, 7));
     }
 
     return;

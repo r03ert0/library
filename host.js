@@ -38,6 +38,11 @@ const loadKey = (file = defaultKeyFile()) => {
   try {
     stored = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch(err) {
+    if (err.code !== "ENOENT") {
+      // an unreadable or damaged key is not replaced: a new key is a new host id on the hub, and every invitation
+      // link would stop working. Fix or remove the file by hand.
+      throw new Error(`the host key ${file} cannot be read (${err.message}); fix it, or delete it to make a new host id`);
+    }
     const {publicKey, privateKey} = crypto.generateKeyPairSync("ed25519");
     stored = {
       publicKey: publicKey.export({type: "spki", format: "der"}).toString("base64"),

@@ -518,6 +518,10 @@ const createHub = (options = {}) => {
     }
   };
 
+  // what the sender gets back about its final move: which one (k, id) and the pose it sent (p, and r or q), so that
+  // an answer about an older move of the same object is not taken for the newer one
+  const poseOf = (move) => ({k: move.k, id: move.id, p: move.p, ...(move.r ? {r: move.r} : {}), ...(move.q ? {q: move.q} : {})});
+
   // A final move is saved by the host first (through the same relay as any request, with the visitor's own
   // token), and shown to the others only after the host has said yes. In order, one at a time per visitor.
   const finalMove = (entry, request, v, move) => {
@@ -525,7 +529,7 @@ const createHub = (options = {}) => {
       v.moves.delete(`${move.k}:${move.id}`);
       if (!entry.ws) {
         // the host is away: say so, the visitor sends it again later (it used to be dropped without a word)
-        safeSend(v.ws, {t: "rejected", k: move.k, id: move.id, p: move.p, status: 503});
+        safeSend(v.ws, {t: "rejected", ...poseOf(move), status: 503});
 
         return;
       }
@@ -533,10 +537,10 @@ const createHub = (options = {}) => {
       const {status} = await callHost(entry, request, v.token, {op: "move", args});
       if (status === 200) {
         // to the sender: saved (it keeps the move until then); to the others: the move
-        safeSend(v.ws, {t: "saved", k: move.k, id: move.id, p: move.p});
+        safeSend(v.ws, {t: "saved", ...poseOf(move)});
         broadcastMove(entry, v, move);
       } else {
-        safeSend(v.ws, {t: "rejected", k: move.k, id: move.id, p: move.p, status});
+        safeSend(v.ws, {t: "rejected", ...poseOf(move), status});
       }
     }).catch(() => null);
   };

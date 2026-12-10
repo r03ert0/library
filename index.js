@@ -131,6 +131,12 @@ const handleRightHandSelectEnd = (e) => {
 let grabbed = null; // {objects, carrier, parent}
 
 const saveMoved = (obj) => {
+  // removed (by somebody else) while it was carried: nothing to save
+  if (obj.userData.removed) {
+    Books.forget(obj);
+
+    return;
+  }
   // a library seen through the hub: a writer's move is saved by the host and shown to the others
   // (final move, see books_vr.js); for anybody else it stays in this scene
   if (Books.readOnly) {
@@ -195,6 +201,12 @@ const handleRightHandSqueezeEnd = () => {
       Books.booksGroup.attach(obj);
     }
     Books.booksGroup.remove(carrier);
+  }
+  // a section header deleted by somebody else while it was carried: put back above, it must go again
+  for (const obj of objects) {
+    if (obj.userData.removed && obj.parent) {
+      obj.parent.remove(obj);
+    }
   }
   objects.forEach(saveMoved);
   Undo.commit();
