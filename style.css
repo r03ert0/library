@@ -67,7 +67,8 @@ button, input { font: inherit; color: inherit; }
   font-variant-numeric: tabular-nums;
 }
 
-.masthead__import { margin-left: auto; align-self: center; }
+.masthead__import { margin-left: auto; }
+.masthead > .btn { align-self: center; } /* the buttons of the masthead share one vertical line */
 
 /* ---------- toolbar (stays in view while the list scrolls) ---------- */
 
@@ -496,3 +497,12 @@ a.btn { display: inline-block; text-decoration: none; line-height: 2.4rem; }
   font-size: 1.25rem;
   text-align: center;
 }
+
+/* ---------- identifiers found in the file (Edit details) ---------- */
+
+.idfound:empty { display: none; }
+.idlist { list-style: none; margin: 0.25rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.idrow { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.idrow__id { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.idrow__where { color: var(--ink-soft); font-size: 0.875rem; margin-right: auto; }
+.addline .link { margin-left: 0.75rem; }

@@ -6,6 +6,7 @@ const db = require('./db.js');
 const notes = require('./notes.js');
 const relink = require('./relink.js');
 const bookmarks = require('./bookmarks.js');
+const covers = require('./covers.js');
 
 /**
  * Parse data from Google Books API
@@ -111,6 +112,56 @@ const getBookInfoFromGoogle = async (query) => {
   }
   console.log("  No data for", query);
 
+};
+
+/**
+ * File names often hold more than the title ("2020Jablonka-Lamb;Inheritance Systems...;Cambridge Elements;Book"):
+ * keep the longest of the ";"-separated parts and drop a leading year.
+ * @param {string} text Title as stored
+ * @returns {string} Title to look up
+ */
+const searchTitle = (text) => {
+  const parts = String(text || "").split(";").map((p) => p.trim()).filter(Boolean);
+  const words = (p) => p.split(/\s+/).length;
+  const best = parts.length > 1 ? parts.reduce((a, c) => (words(c) > words(a) ? c : a)) : String(text || "");
+
+  return best.replace(/^\(?\d{4}\)?[\s._-]+/, "").trim();
+};
+
+/**
+ * Look a title up in Open Library (openlibrary.org). The first matches come back in the shape of
+ * getBookInfoFromGoogle, so that the caller can choose the one whose title is close enough.
+ * @param {object} query {title}
+ * @returns {array} Up to 10 matches (title, authors, pageCount, industryIdentifiers), possibly empty
+ */
+const searchOpenLibrary = async (query) => {
+  if (!query.title) {
+    return [];
+  }
+  const fields = "title,author_name,number_of_pages_median,isbn";
+  const search = async (params) => {
+    const res = await axios.get("https://openlibrary.org/search.json", {params: {...params, limit: 10, fields}, timeout: 15000});
+
+    return (res.data && res.data.docs) || [];
+  };
+  // the title field is strict (a subtitle that Open Library does not have gives nothing): then the general search
+  let docs = await search({title: query.title});
+  if (!docs.length) {
+    docs = await search({q: query.title});
+  }
+
+  return docs.filter((d) => d.title).map((d) => {
+    const info = {title: d.title, authors: d.author_name};
+    if (d.number_of_pages_median) {
+      info.pageCount = d.number_of_pages_median;
+    }
+    const isbn = (d.isbn || []).find((x) => x.length === 13) || (d.isbn || []).find((x) => x.length === 10);
+    if (isbn) {
+      info.industryIdentifiers = [{type: isbn.length === 13 ? "ISBN_13" : "ISBN_10", identifier: isbn}];
+    }
+
+    return info;
+  });
 };
 
 /**
@@ -233,6 +284,10 @@ const updateBook = (book) => new Promise((resolve, reject) => {
     pageCount: book.pageCount,
     dimensions: book.dimensions,
     thumbnail: book.thumbnail,
+    doi: typeof book.doi === "string" ? book.doi.slice(0, 200) : undefined,
+    year: Number.isInteger(book.year) ? book.year : undefined,
+    publisher: typeof book.publisher === "string" ? book.publisher.slice(0, 200) : undefined,
+    journal: typeof book.journal === "string" ? book.journal.slice(0, 300) : undefined,
     position: book.position,
     rotation: book.rotation
   };
@@ -268,7 +323,15 @@ const updateBook = (book) => new Promise((resolve, reject) => {
 
     return db.update(query, {$set: update}, {upsert: true});
   })()
-    .then(resolve)
+    .then(async(result) => {
+      resolve(result);
+      // the chosen match may have a thumbnail: keep it as the cover, in the background
+      try {
+        await covers.ensureCoverFromThumbnail(db, await db.findOne(query));
+      } catch(err) {
+        // no cover this time
+      }
+    })
     .catch(reject);
 });
 
@@ -303,6 +366,8 @@ const removeBook = (book) => new Promise((resolve, reject) => {
 
 module.exports = {
   getBookInfoFromGoogle,
+  searchOpenLibrary,
+  searchTitle,
   importBooks,
   queryAllBooks,
   updateBook,

@@ -409,8 +409,153 @@ const removeBook = (book) => {
 };
 
 /**
- * Edit a book's details by looking it up in Google Books
+ * Edit a book's details by looking it up in Google Books and Open Library
  */
+
+/**
+ * File names often hold more than the title ("2020Jablonka-Lamb;Inheritance Systems...;Cambridge Elements;Book").
+ * For the search, keep the longest of the ";"-separated parts, and drop a leading year.
+ */
+const _searchTitle = (text) => {
+    const parts = text.split(";").map((p) => p.trim()).filter(Boolean);
+    const words = (p) => p.split(/\s+/).length;
+    const best = parts.length > 1 ? parts.reduce((a, b) => (words(b) > words(a) ? b : a)) : text;
+
+    return best.replace(/^\(?\d{4}\)?[\s._-]+/, "").trim();
+};
+
+/**
+ * Search Google Books. Never throws: a failure comes back as `problem`.
+ */
+const _searchGoogleBooks = async(terms) => {
+    try {
+        const res = await fetch(`https://www.googleapis.com/books/v1/volumes?maxResults=40&q=${encodeURIComponent(terms.join(" "))}`);
+        if (!res.ok) {
+            return { items: [], problem: res.status === 429
+                ? "Google Books has reached its daily limit for searches."
+                : `Google Books refused the search (error ${res.status}).` };
+        }
+        const json = await res.json();
+        const items = ((json && json.items) || []).map((item) => ({ ...item, source: "Google Books" }));
+
+        return { items, problem: "" };
+    } catch (err) {
+        return { items: [], problem: "Google Books could not be reached." };
+    }
+};
+
+/**
+ * Search Open Library (openlibrary.org) and give the matches the same shape as Google Books volumes.
+ */
+const _searchOpenLibrary = async(title, authors) => {
+    if (!title && !authors) {
+        return { items: [], problem: "" };
+    }
+    const base = { limit: "20", fields: "key,title,author_name,cover_i,number_of_pages_median,isbn,first_publish_year" };
+    const ask = async(extra) => {
+        const res = await fetch(`https://openlibrary.org/search.json?${new URLSearchParams({ ...base, ...extra })}`);
+        if (!res.ok) {
+            throw new Error(`Open Library refused the search (error ${res.status}).`);
+        }
+        const json = await res.json();
+
+        return (json && json.docs) || [];
+    };
+    try {
+        const strict = {};
+        if (title) {
+            strict.title = title;
+        }
+        if (authors) {
+            strict.author = authors;
+        }
+        // the title field is strict (a subtitle Open Library does not have gives nothing), the general search is not:
+        // both are asked at once, because Open Library can take several seconds per answer
+        const [strictDocs, looseDocs] = await Promise.all([
+            ask(strict),
+            ask({ q: [title, authors].filter(Boolean).join(" ") }).catch(() => [])
+        ]);
+        const docs = strictDocs.length ? strictDocs : looseDocs;
+        const items = docs.filter((d) => d.title).map((d) => {
+            const isbn = (d.isbn || []).find((x) => x.length === 13) || (d.isbn || []).find((x) => x.length === 10);
+            const volumeInfo = { title: d.title, authors: d.author_name || [] };
+            if (d.number_of_pages_median) {
+                volumeInfo.pageCount = d.number_of_pages_median;
+            }
+            if (isbn) {
+                volumeInfo.industryIdentifiers = [{ type: isbn.length === 13 ? "ISBN_13" : "ISBN_10", identifier: isbn }];
+            }
+            if (d.cover_i) {
+                volumeInfo.imageLinks = { thumbnail: `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` };
+            }
+
+            return { volumeInfo, source: "Open Library", year: d.first_publish_year };
+        });
+
+        return { items, problem: "" };
+    } catch (err) {
+        return { items: [], problem: err.message.startsWith("Open Library refused") ? err.message : "Open Library could not be reached." };
+    }
+};
+
+/**
+ * Is the whole text one ISBN or one DOI? A small copy of `detect` in identifiers.js (server side), kept
+ * here on purpose so that the page needs no module: keep the two in step.
+ * @returns {{kind: "isbn"|"doi", value: string}|null} ISBN as ISBN-13
+ */
+const _detectIdentifier = (text) => {
+    let s = String(text || "").trim();
+    if (!s || s.length > 300) {
+        return null;
+    }
+    const digits = s.replace(/^(?:urn:)?isbn(?:[-\s]?1[03])?\s*[:#]?\s*/i, "");
+    if (/^[\d\-‐-―−\sXx]+$/.test(digits)) {
+        const d = digits.replace(/[^\dXx]/g, "").toUpperCase();
+        if (d.length === 13 && /^97[89]\d{12}$/.test(d)
+            && (10 - (Array.from(d.slice(0, 12), (c, i) => Number(c) * (i % 2 ? 3 : 1)).reduce((a, b) => a + b, 0) % 10)) % 10 === Number(d[12])) {
+            return { kind: "isbn", value: d };
+        }
+        if (d.length === 10 && /^\d{9}[\dX]$/.test(d)
+            && Array.from(d, (c, i) => (10 - i) * (c === "X" ? 10 : Number(c))).reduce((a, b) => a + b, 0) % 11 === 0) {
+            const base = `978${d.slice(0, 9)}`;
+            const sum = Array.from(base, (c, i) => Number(c) * (i % 2 ? 3 : 1)).reduce((a, b) => a + b, 0);
+
+            return { kind: "isbn", value: base + String((10 - (sum % 10)) % 10) };
+        }
+    }
+    s = s.replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:?\s*)/i, "").replace(/%2f/gi, "/");
+    if (/^10\.\d{4,9}\/\S+$/.test(s)) {
+        const doi = s.replace(/[.,;:!?'"]+$/, "").toLowerCase();
+
+        return /^10\.\d{4,9}\/.*[0-9a-z]/.test(doi) ? { kind: "doi", value: doi } : null;
+    }
+
+    return null;
+};
+
+// the order of the places where the server found an identifier, and how to say it
+const _WHERE = { metadata: "in the file's metadata", filename: "in the file name", "first-pages": "on the first pages", "last-pages": "on the last pages, possibly a reference" };
+
+const _idLabel = (kind, value) => (kind === "doi" ? `DOI ${value}` : `ISBN ${value}`);
+
+// A lookup result (lookup.js) in the shape of a search result, so that it is listed and saved like the others
+const _matchItem = (m, kind, value) => {
+    const volumeInfo = { title: m.title, authors: m.authors || [], pageCount: m.pageCount, industryIdentifiers: m.industryIdentifiers, dimensions: m.dimensions };
+    if (m.thumbnail) {
+        volumeInfo.imageLinks = { thumbnail: m.thumbnail };
+    }
+    const where = [m.journal, m.volume ? `${m.volume}${m.issue ? `(${m.issue})` : ""}` : "", m.page ? `p. ${m.page}` : "", m.publisher, m.year].filter(Boolean)
+        .join(", ");
+
+    return {
+        volumeInfo,
+        fromId: true,
+        note: `${m.source}, by ${_idLabel(kind, value)}`,
+        details: where ? [where] : [],
+        extra: { doi: m.doi, year: m.year, publisher: m.publisher, journal: m.journal }
+    };
+};
+
 const _volumeResult = (item, index) => {
     const info = item.volumeInfo;
     const li = _el("li", undefined, { class: "result" });
@@ -427,6 +572,12 @@ const _volumeResult = (item, index) => {
     if (info.pageCount) {
         text.append(_el("p", _pages(info.pageCount), { class: "result__detail" }));
     }
+    for (const line of item.details || []) {
+        text.append(_el("p", line, { class: "result__detail" }));
+    }
+    if (item.note || item.source) {
+        text.append(_el("p", item.note || (item.year ? `${item.source}, first published ${item.year}` : item.source), { class: "result__detail" }));
+    }
     label.append(radio, cover, text);
     li.appendChild(label);
 
@@ -436,61 +587,127 @@ const _volumeResult = (item, index) => {
 const updateBook = ({ title, authors, path, url, position, rotation }) => {
     const { dialog, body } = _openDialog({ wide: true });
     const authorsText = _authorsText(authors);
-    const titleField = _field("Title", title || "");
+    const titleField = _field("Title", title || "", { placeholder: "A title, an ISBN or a DOI" });
     const authorsField = _field("Authors", authorsText);
     const results = _el("ul", undefined, { class: "results" });
-    const status = _el("p", undefined, { class: "dialog__text", role: "status" });
+    const status = _el("p", undefined, { class: "dialog__text", role: "status", "aria-live": "polite" });
     const error = _el("p", undefined, { class: "dialog__error", role: "alert" });
+    const idsBox = _el("div", undefined, { class: "idfound", "aria-live": "polite" });
     const useMatch = _button("Use selected match", "btn btn--primary", async() => {});
     useMatch.disabled = true;
     let items = [];
+    let foundIds = [];
 
-    const search = async() => {
+    const render = () => {
         results.replaceChildren();
-        results.hidden = true;
-        useMatch.disabled = true;
+        items.forEach((item, i) => { results.appendChild(_volumeResult(item, i)); });
+        results.hidden = !items.length;
+        useMatch.disabled = !items.length;
+        const first = results.querySelector("input");
+        if (first) {
+            first.checked = true;
+        }
+    };
+
+    // Details of one ISBN or DOI (through the server: Crossref, Open Library, Google Books). The match goes first in the list.
+    const lookupBy = async(kind, value) => {
         error.textContent = "";
-        status.textContent = "Searching Google Books…";
+        status.textContent = `Looking up ${_idLabel(kind, value)}…`;
+        let answer;
+        try {
+            answer = await _postAdd("lookup", { [kind]: value });
+        } catch (err) {
+            status.textContent = "";
+            error.textContent = `The lookup failed: ${err.message}.`;
+
+            return 0;
+        }
+        if (!answer.match) {
+            status.textContent = "";
+            error.textContent = kind === "doi"
+                ? `Crossref and doi.org have no record of ${_idLabel(kind, value)}.`
+                : `Open Library and Google Books have no record of ${_idLabel(kind, value)}.`;
+
+            return 0;
+        }
+        items = [_matchItem(answer.match, kind, value), ...items.filter((i) => !i.fromId)];
+        render();
+        status.textContent = `Found by ${_idLabel(kind, value)} in ${answer.match.source}. Check it, then use it.`;
+
+        return 1;
+    };
+
+    let searchId = 0; // a newer search replaces the results of an older one that is still waiting
+    const search = async() => {
+        const mine = ++searchId;
+        items = items.filter((i) => i.fromId);
+        render();
+        error.textContent = "";
+        const typed = titleField.input.value.trim();
+        // a pasted ISBN or DOI is looked up as such
+        const pasted = _detectIdentifier(typed);
+        if (pasted) {
+            return lookupBy(pasted.kind, pasted.value);
+        }
+        status.textContent = "Searching Google Books and Open Library… (Open Library can take several seconds)";
         const terms = [];
-        if (titleField.input.value.trim()) {
-            terms.push(`intitle:"${titleField.input.value.trim()}"`);
+        if (typed) {
+            terms.push(`intitle:"${typed}"`);
         }
         if (authorsField.input.value.trim()) {
             terms.push(`inauthor:${authorsField.input.value.trim()}`);
         }
         if (!terms.length) {
-            status.textContent = "Enter a title or an author to search.";
+            status.textContent = "Enter a title or an author to search, or paste an ISBN or a DOI.";
 
-            return;
+            return 0;
         }
-        try {
-            const res = await fetch(`https://www.googleapis.com/books/v1/volumes?maxResults=40&q=${encodeURIComponent(terms.join(" "))}`);
-            if (!res.ok) {
-                status.textContent = "";
-                error.textContent = res.status === 429
-                    ? "Google Books has reached its daily limit for searches. Try again later."
-                    : `Google Books refused the search (error ${res.status}). Try again later.`;
-
-                return;
+        const run = async(titleText) => {
+            const termsFor = [];
+            if (titleText) {
+                termsFor.push(`intitle:"${titleText}"`);
             }
-            const json = await res.json();
-            items = (json && json.items) || [];
-        } catch (err) {
+            if (authorsField.input.value.trim()) {
+                termsFor.push(`inauthor:${authorsField.input.value.trim()}`);
+            }
+
+            return Promise.all([_searchGoogleBooks(termsFor), _searchOpenLibrary(titleText, authorsField.input.value.trim())]);
+        };
+        // a file name often holds more than the title: search with the title part first, then with what was typed
+        const cleaned = _searchTitle(typed);
+        let used = cleaned || typed;
+        let [google, openLibrary] = await run(used);
+        if (!google.items.length && !openLibrary.items.length && used !== typed) {
+            used = typed;
+            [google, openLibrary] = await run(used);
+        }
+        if (mine !== searchId) {
+            return 0;
+        }
+        const found = [...google.items, ...openLibrary.items];
+        items = [...items, ...found];
+        render();
+        // a source that failed is reported, but the other one still gives its matches
+        const problems = [google.problem, openLibrary.problem].filter(Boolean);
+        if (!found.length) {
             status.textContent = "";
-            error.textContent = "Google Books could not be reached. Check your connection and search again.";
+            const none = [];
+            if (!google.problem) {
+                none.push("No match in Google Books.");
+            }
+            if (!openLibrary.problem) {
+                none.push("No match in Open Library.");
+            }
+            error.textContent = [...problems, ...none, "Change the title or authors and search again."].join(" ");
 
-            return;
+            return 0;
         }
-        if (!items.length) {
-            status.textContent = "No match in Google Books. Change the title or authors and search again.";
+        if (problems.length) {
+            error.textContent = problems.join(" ");
+        }
+        status.textContent = `${found.length} matches (${google.items.length} Google Books, ${openLibrary.items.length} Open Library)${used === typed ? "" : `, searched for “${used}”`}. Pick the right edition.`;
 
-            return;
-        }
-        status.textContent = `${items.length} matches. Pick the right edition.`;
-        items.forEach((item, i) => { results.appendChild(_volumeResult(item, i)); });
-        results.hidden = false;
-        results.querySelector("input").checked = true;
-        useMatch.disabled = false;
+        return found.length;
     };
 
     useMatch.addEventListener("click", async() => {
@@ -498,7 +715,7 @@ const updateBook = ({ title, authors, path, url, position, rotation }) => {
         if (!selected) {
             return;
         }
-        const { volumeInfo } = items[Number(selected.value)];
+        const { volumeInfo, extra } = items[Number(selected.value)];
         const book = {
             path,
             url,
@@ -513,6 +730,12 @@ const updateBook = ({ title, authors, path, url, position, rotation }) => {
         };
         if (volumeInfo.imageLinks && volumeInfo.imageLinks.thumbnail) {
             book.thumbnail = volumeInfo.imageLinks.thumbnail;
+        }
+        // doi, year, publisher and journal come with matches found by an identifier
+        for (const [key, value] of Object.entries(extra || {})) {
+            if (value !== undefined && value !== null && value !== "") {
+                book[key] = value;
+            }
         }
         useMatch.disabled = true;
         try {
@@ -532,7 +755,37 @@ const updateBook = ({ title, authors, path, url, position, rotation }) => {
         }
     });
 
-    const searchButton = _button("Search Google Books", "btn", search);
+    // The identifiers the server found in the file (local books only): each can be looked up with one click
+    const showIds = (found) => {
+        idsBox.replaceChildren();
+        const order = Object.keys(_WHERE);
+        foundIds = [
+            ...(found.dois || []).map((value) => ({ kind: "doi", value })),
+            ...(found.isbns || []).map((i) => ({ kind: "isbn", value: i.isbn13 }))
+        ].map((x) => ({ ...x, where: (found.sources || {})[x.value] }))
+            .sort((a, b) => order.indexOf(a.where) - order.indexOf(b.where));
+        if (!foundIds.length) {
+            if (found.problem) {
+                idsBox.appendChild(_el("p", found.problem, { class: "dialog__text" }));
+            }
+
+            return;
+        }
+        idsBox.appendChild(_el("p", "Found in the file:", { class: "dialog__text" }));
+        const list = _el("ul", undefined, { class: "idlist" });
+        for (const id of foundIds) {
+            const row = _el("li", undefined, { class: "idrow" });
+            row.append(
+                _el("span", _idLabel(id.kind, id.value), { class: "idrow__id" }),
+                _el("span", _WHERE[id.where] || "", { class: "idrow__where" }),
+                _button("Use", "btn", () => { lookupBy(id.kind, id.value); })
+            );
+            list.appendChild(row);
+        }
+        idsBox.appendChild(list);
+    };
+
+    const searchButton = _button("Search", "btn", search);
     const footer = _el("div", undefined, { class: "dialog__footer" });
     footer.append(_button("Cancel", "btn", () => { dialog.close(); }), useMatch);
     const fields = _el("div", undefined, { class: "fields" });
@@ -542,6 +795,7 @@ const updateBook = ({ title, authors, path, url, position, rotation }) => {
         _el("p", path || url, { class: "source" }),
         fields,
         searchButton,
+        idsBox,
         status,
         error,
         results,
@@ -556,9 +810,17 @@ const updateBook = ({ title, authors, path, url, position, rotation }) => {
             }
         });
     }
-    if (title || authorsText) {
-        search();
-    }
+    // the title search and the reading of the file go on together; with no match by title, the first identifier is used
+    const identified = path
+        ? _postAdd("identify", { path }).then((found) => { showIds(found); })
+            .catch(() => {})
+        : Promise.resolve();
+    const searched = (title || authorsText) ? search() : Promise.resolve(0);
+    Promise.all([searched, identified]).then(([count]) => {
+        if (!count && !items.length && foundIds.length) {
+            lookupBy(foundIds[0].kind, foundIds[0].value);
+        }
+    });
     titleField.input.focus();
 };
 
@@ -587,7 +849,7 @@ const importBook = () => {
     footer.append(_button("Cancel", "btn", () => { dialog.close(); }), _button("Continue", "btn btn--primary", submit));
     body.append(
         _el("h2", "Import a book", { class: "dialog__title" }),
-        _el("p", "Enter where the book is. Next you can pick its details from Google Books.", { class: "dialog__text" }),
+        _el("p", "Enter where the book is. Next you can pick its details from Google Books or Open Library.", { class: "dialog__text" }),
         source.wrapper,
         error,
         footer
@@ -631,11 +893,14 @@ const _addDialog = (title, waiting, start) => {
     footer.appendChild(close);
     body.append(_el("h2", title, { class: "dialog__title" }), status, error, lines, footer);
 
-    const line = (kind, text, detail) => {
+    const line = (kind, text, detail, action) => {
         const li = _el("li", undefined, { class: `addline addline--${kind}` });
         li.append(_el("span", text, { class: "addline__name" }));
         if (detail) {
             li.append(_el("span", ` ${detail}`, { class: "addline__detail" }));
+        }
+        if (action) {
+            li.append(_button(action.label, "link", action.onPress));
         }
         lines.appendChild(li);
     };
@@ -647,8 +912,15 @@ const _addDialog = (title, waiting, start) => {
         } else {
             status.textContent = `${result.added.length} added, ${result.skipped.length} skipped, ${result.refused.length} refused.`;
         }
+        // the list is loaded again first: the details of an added book are edited from its list entry (it has the path)
+        await reload();
+        const stored = (added) => books.find((b) => b.path && b.path === added.path);
         for (const book of result.added) {
-            line("added", book.title, "added");
+            const entry = stored(book);
+            line("added", book.title, "added", entry && {
+                label: "Find details",
+                onPress: () => { dialog.close(); updateBook(entry); }
+            });
         }
         for (const item of result.skipped) {
             line("skipped", name(item.path), `skipped: ${item.reason}`);
@@ -658,7 +930,12 @@ const _addDialog = (title, waiting, start) => {
         }
         close.disabled = false;
         close.focus();
-        await reload();
+        // one book added and nothing else to report: go straight to its details
+        const only = result.added.length === 1 && !result.skipped.length && !result.refused.length ? stored(result.added[0]) : null;
+        if (only) {
+            dialog.close();
+            updateBook(only);
+        }
     }).catch((err) => {
         status.textContent = "";
         error.textContent = `Books were not added: ${err.message}.`;

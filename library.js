@@ -15,6 +15,9 @@ const covers = require('./covers.js');
 const relink = require('./relink.js');
 const bookmarks = require('./bookmarks.js');
 const addBooks = require('./add_books.js');
+const {identify} = require('./identify.js');
+const lookup = require('./lookup.js');
+const identifiers = require('./identifiers.js');
 
 // A hub (HUB=1) holds no books: it never adds any (set by server.js)
 let hubMode = false;
@@ -566,6 +569,64 @@ const addBookPaths = async (req, res) => {
   return sendJSON(res, 200, {ok: true, ...await addBooks.addPaths(body.paths)});
 };
 
+// The file of a book that is in the database, found again through its bookmark if it moved (null: no such local book)
+const localFileOf = async (body) => {
+  let record = null;
+  if (typeof body.path === "string" && body.path.length <= 1024 && !body.path.includes("\0")) {
+    record = await relink.findByPath(body.path);
+  } else if (typeof body._id === "string" && /^[0-9a-f]{24}$/i.test(body._id)) {
+    record = await db.findOne({_id: body._id});
+  }
+  if (!record || typeof record.path !== "string") {
+    return null;
+  }
+  let target = record.path;
+  if (!await relink.isFile(target)) {
+    const moved = await relink.relinkBook(record, {minGapMs: 10000});
+    if (moved) {
+      target = moved.path;
+    }
+  }
+
+  return target;
+};
+
+// POST /?mode=identify with {_id} or {path}: the ISBNs and DOIs of the book's file (see identify.js)
+const identifyBook = async (req, res) => {
+  let body;
+  try {
+    body = await readJSONBody(req);
+  } catch(err) {
+    return fail(res, err.status || 400, err.status ? err.message : "Invalid JSON body");
+  }
+  if (!body || typeof body !== "object") {
+    return sendJSON(res, 400, {ok: false, error: "Expected {_id} or {path}"});
+  }
+  const file = await localFileOf(body);
+  if (!file) {
+    return sendJSON(res, 404, {ok: false, error: "Unknown book"});
+  }
+
+  return sendJSON(res, 200, {ok: true, ...await identify(file)});
+};
+
+// POST /?mode=lookup with {isbn} or {doi}: the details of that book or article (see lookup.js)
+const lookupIdentifier = async (req, res) => {
+  let body;
+  try {
+    body = await readJSONBody(req);
+  } catch(err) {
+    return fail(res, err.status || 400, err.status ? err.message : "Invalid JSON body");
+  }
+  const detected = body && typeof body === "object" ? identifiers.detect(String(body.isbn || body.doi || "")) : null;
+  if (!detected || (body.isbn && detected.type !== "isbn") || (body.doi && detected.type !== "doi")) {
+    return sendJSON(res, 400, {ok: false, error: "Expected {isbn} or {doi}, valid"});
+  }
+  const match = detected.type === "isbn" ? await lookup.byIsbn(detected.isbn13) : await lookup.byDoi(detected.doi);
+
+  return sendJSON(res, 200, {ok: true, match});
+};
+
 const methodPost = async (req, res, next) => {
   const params = querystring.parse(req._parsedUrl.query);
   if (params.mode === "remove") {
@@ -577,6 +638,14 @@ const methodPost = async (req, res, next) => {
     }
 
     return params.mode === "pick" ? pickBooks(req, res) : addBookPaths(req, res);
+  }
+
+  if (params.mode === "identify" || params.mode === "lookup") {
+    if (!checkLocalWrite(req, res)) {
+      return;
+    }
+
+    return params.mode === "identify" ? identifyBook(req, res) : lookupIdentifier(req, res);
   }
 
   return updateBook(req, res);

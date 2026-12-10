@@ -209,6 +209,41 @@ const saveCover = async (db, book, found) => {
   return cover;
 };
 
+// The thumbnail that a chosen match gave (Edit details), downloaded as the book's cover, so that it is also
+// seen where only cached covers are shown (the 3D room through the hub). Only the sites the lookups use.
+const THUMBNAIL_HOSTS = new Set(["covers.openlibrary.org", "books.google.com", "books.googleusercontent.com"]);
+
+const fromThumbnail = async (book) => {
+  let url;
+  try {
+    url = new URL(String(book.thumbnail || "").replace(/^http:/, "https:"));
+  } catch(err) {
+    return null;
+  }
+  if (url.protocol !== "https:" || !THUMBNAIL_HOSTS.has(url.hostname)) {
+    return null;
+  }
+  // Open Library: -M is the medium image, -L the large one
+  const href = url.hostname === "covers.openlibrary.org" ? url.href.replace(/-[SM]\.jpg/, "-L.jpg") : url.href;
+  const img = await download(href).catch(() => null);
+
+  return img ? {...img, source: url.hostname === "covers.openlibrary.org" ? "openlibrary" : "google", sourceId: "thumbnail"} : null;
+};
+
+// Cache the cover of a book that has a thumbnail but no cover yet. Returns true when a cover was saved.
+const ensureCoverFromThumbnail = async (db, book) => {
+  if (!book || hasCover(book) || !book.thumbnail) {
+    return false;
+  }
+  const found = await fromThumbnail(book);
+  if (!found) {
+    return false;
+  }
+  await saveCover(db, book, found);
+
+  return true;
+};
+
 const markTried = (db, book) => db.update({_id: String(book._id)}, {$set: {coverTried: Date.now()}});
 
 const wantsCover = (book, {retry = false} = {}) => {
@@ -219,4 +254,4 @@ const wantsCover = (book, {retry = false} = {}) => {
   return retry || !book.coverTried || Date.now() - book.coverTried > RETRY_AFTER;
 };
 
-module.exports = {COVERS_DIR, findCover, saveCover, markTried, wantsCover, hasCover, coverPath, imageSize, titleScore};
+module.exports = {COVERS_DIR, findCover, saveCover, markTried, wantsCover, hasCover, coverPath, imageSize, titleScore, ensureCoverFromThumbnail};

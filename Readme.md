@@ -44,7 +44,7 @@ Books are added **on the machine that holds them**, never through the hub. Nothi
 
 - **Add books** button (list page, not shown on a hub): opens the native macOS file chooser (PDF, epub, djvu, several at once), adds the chosen files, and shows what was added, skipped (already in the library) or refused (not a real book file). Titles come from the file names; details and covers are looked up in the background.
 - **Drag and drop**: in the desktop app, drop book files on the window. A plain browser does not give the path of a dropped file, so there the page only tells you to use the button (nothing is uploaded).
-- **Import list**: `node import_tsv.js list.tsv` (it only checks) and `node import_tsv.js list.tsv --apply` (it inserts the books not yet there; also creates bookmarks, unless `--no-bookmarks`). See the header of `import_tsv.js` for the other options. It still works as before.
+- **Import list**: `node import_tsv.js list.tsv` (it only checks) and `node import_tsv.js list.tsv --apply` (it inserts the books not yet there; also creates bookmarks, unless `--no-bookmarks`). See the header of `import_tsv.js` for the other options. After "Add books", a book that was added has a "Find details" button (with one book, its details open at once) to look it up by title, ISBN or DOI. It still works as before.
 - **Import book** (path or URL, then pick details in Google Books) is still there.
 
 **Bookmarks (macOS only).** Each book with a path gets a bookmark in the field `fileBookmark` (about 1.4 KB; `bookmark` is the reading position). If the file is moved or renamed, the library finds it again when you open the book or load the list: the book's `path` is updated, the old one is kept as `previousPath` (so open reader tabs keep working), and notes, sections and reading positions are kept (they belong to the book's id). Books on other systems work with plain paths and are not relinked.
@@ -53,7 +53,16 @@ Books are added **on the machine that holds them**, never through the hub. Nothi
 - If a file is deleted (or in the Trash), the book stays in the list and cannot be opened; remove it from the list yourself.
 - `node bookmarks-cli.js status` counts the books, those with a bookmark, with the file missing and relinkable. `backfill` creates the bookmarks of the books that have none, `relink` updates the paths of the books whose file moved. Both only report unless you add `--apply`.
 
-The routes behind this (`POST /?mode=pick`, `POST /?mode=add`) accept only same-origin requests with the header `X-Library-Upload: 1`, and answer 404 on a hub. `LIBRARY_PICK_STUB='["/path/a.pdf"]'` replaces the file chooser (tests), `LIBRARY_NO_ENRICH=1` skips the background lookups.
+**Details from identifiers (ISBN, DOI).** File names are often not titles, so details are also looked up by identifier, which is more reliable than a title search:
+
+- **What is read from the file** (local books only, never through the hub): for a PDF, the document metadata (Info dictionary, XMP) and the text of the first 8 and the last 2 pages (10 pages at most; the ISBN and DOI of a book are usually on its copyright page); for an epub, the OPF `dc:identifier`/`dc:source` and the first 3 documents of the reading order; for djvu, nothing. Plus the file name. ISBNs are accepted only with a valid check digit (ISBN-13 must start with 978 or 979; an ISBN-10 without hyphens needs the word "ISBN" before it); DOIs are `10.xxxx/...`, cleaned of `doi:`, URL prefixes, trailing punctuation and `.pdf`. Results are ranked: metadata, file name, first pages, last pages (their DOIs are mostly references: at most 3 are returned, and the background lookup never uses them). The file is read in a child process (`identify_worker.js`) with limits of 50 MB, 10 s and 384 MB of memory, no network access and no logging of contents; a damaged file only gives "could not be read".
+- **Edit details** shows what was found ("Found in the file: DOI ..., ISBN ...") with a **Use** button for each one. If the title search finds nothing, the first identifier is used by itself. You can also type or paste an ISBN or a DOI in the Title field: it is then looked up as such. The result is listed like the others (labelled Crossref, Open Library, Google Books or doi.org) and you choose whether to use it. The existing title search is unchanged.
+- **Background lookup of new books** tries the identifiers (DOI, then ISBN) from the file name, the metadata and the first pages, then the title as before. An identifier match is accepted without comparing titles; a title-only match still needs a similarity of 0.9. The title of the book is left as you have it (the real title is used only to find the cover).
+- **What is sent out**: only the ISBN or the DOI (or, for the title search, the title), never anything from the file. ISBN: Open Library, then Google Books. DOI: Crossref (`api.crossref.org`, User-Agent `library-vr (identifier lookup)`, no e-mail address), then `doi.org` content negotiation. Timeout 15 s; a failure is "no match".
+- **New fields** (saved only by an identifier match, or kept if already present): `doi`, `year`, `publisher`, `journal`. They are public bibliographic data; the list shows nothing new because of them.
+- `node live_check_lookup.js` is a manual check of Crossref and Open Library (not part of the tests).
+
+The routes behind this (`POST /?mode=pick`, `POST /?mode=add`, `POST /?mode=identify` with `{path}` or `{_id}`, `POST /?mode=lookup` with `{isbn}` or `{doi}`) accept only same-origin requests with the header `X-Library-Upload: 1`, and answer 404 on a hub. `identify` answers only for books that are in the database. `LIBRARY_PICK_STUB='["/path/a.pdf"]'` replaces the file chooser (tests), `LIBRARY_NO_ENRICH=1` skips the background lookups, `LIBRARY_LOOKUP_STUB='{"<part of a url>": <body>}'` answers the identifier lookups without network (tests).
 
 ## Pages
 
@@ -148,6 +157,8 @@ MONGO_DB_NAME=library_test_tmp node --test tokens.spec.js
 MONGO_DB_NAME=library_test_tmp node --test relay.spec.js
 node --test align.spec.js
 MONGO_DB_NAME=library_test_tmp node --test bookmarks.spec.js
+node --test identifiers.spec.js
+MONGO_DB_NAME=library_test_tmp node --test identify.spec.js
 ```
 
 They cover the relay protocol, tokens, the write paths, presence, shared changes, the owner switch and the alignment maths. The 3D interaction (controllers, the toolbox, the markers) can only be checked in a headset or with the Immersive Web Emulator.
@@ -156,7 +167,7 @@ They cover the relay protocol, tokens, the write paths, presence, shared changes
 
 Each file's first line says whether it is server-side or client-side code.
 
-- Server: `app.js` (entry), `server.js`, `library.js` (HTTP routes and the list of files that may be served), `db.js`, `book_info.js`, `notes.js`, `sections.js`, `covers.js`, `bookmarks.js`, `relink.js`, `add_books.js`, `bookmarks-cli.js`, `hub.js`, `host.js`, `tokens.js`, `tokens-cli.js`.
+- Server: `app.js` (entry), `server.js`, `library.js` (HTTP routes and the list of files that may be served), `db.js`, `book_info.js`, `notes.js`, `sections.js`, `covers.js`, `bookmarks.js`, `relink.js`, `add_books.js`, `identifiers.js`, `identify.js` (with `identify_worker.js`), `lookup.js`, `bookmarks-cli.js`, `hub.js`, `host.js`, `tokens.js`, `tokens-cli.js`.
 - Client: `list.*`, `viewer.*`, `index.*`, `books_vr.js`, `room.js`, `panel.js`, `toolbox.js`, `keyboard_vr.js`, `selection.js`, `sections_vr.js`, `presence_vr.js`, `align_vr.js`, `hosts.js`, `hosts.html`, `hosts_page.js` and the vendored viewers `viewer-pdf/`, `viewer-epub/`, `viewer-djvu/`.
 - A new client file must be added to the allowlist in `library.js`, and, for the desktop app, to `FILES` in `library-desktop/scripts/prepare-library.js`.
 
