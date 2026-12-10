@@ -66,7 +66,7 @@ class ARButton {
 					// be requested separately.)
 
 					const sessionInit = {
-						optionalFeatures: [ 'local-floor', 'bounded-floor', 'hand-tracking', 'layers' ],
+						optionalFeatures: [ 'local-floor', 'bounded-floor', 'hand-tracking', 'layers', 'anchors' ],
 						requiredFeatures: [ 'plane-detection' ]
 					};
 					navigator.xr.requestSession( 'immersive-ar', sessionInit ).then( onSessionStarted );

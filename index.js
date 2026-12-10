@@ -17,6 +17,8 @@ import * as Sections from './sections_vr.js';
 import * as Keyboard from './keyboard_vr.js';
 import * as Toolbox from './toolbox.js';
 import * as Presence from './presence_vr.js';
+import * as Undo from './undo.js';
+import * as Anchor from './anchor_vr.js';
 // (align_vr.js is imported dynamically in hub mode only)
 
 let camera, cameraRig, controls, renderer, scene;
@@ -163,6 +165,7 @@ const handleRightHandSqueezeStart = () => {
 
   const target = Books.selectedBook;
   const objects = Selection.has(target) && Selection.count() > 1 ? Selection.all() : [target];
+  Undo.begin(objects);
   if (objects.length === 1) {
     grabbed = {objects, carrier: target, parent: Books.booksGroup};
   } else {
@@ -194,6 +197,14 @@ const handleRightHandSqueezeEnd = () => {
     Books.booksGroup.remove(carrier);
   }
   objects.forEach(saveMoved);
+  Undo.commit();
+};
+
+// toolbox "Undo move": the last carried objects go back where they were (not while carrying something)
+const undoMove = () => {
+  if (Move.moving === false) {
+    Undo.undo(saveMoved);
+  }
 };
 
 const handleLeftHandSelectStart = () => {};
@@ -277,6 +288,7 @@ const loop = (timestamp, frame) => {
   }
 
   if (frame) {
+    Anchor.update(frame);
     planes.processAnchors(timestamp, frame);
     planes.processPlanes(timestamp, frame);
     planes.reticle.visible = true;
@@ -373,7 +385,7 @@ const initThree = async () => {
   await Books.init(scene);
   await Sections.init(Books.booksGroup, Books.sectionCall);
   Keyboard.init(scene);
-  Toolbox.init(Books.booksGroup);
+  Toolbox.init(Books.booksGroup, {undo: undoMove});
 
   // Tractor
   Tractor.init(renderer);
@@ -382,9 +394,13 @@ const initThree = async () => {
   Teleport.init(scene, renderer, cameraRig);
   Teleport.setHoldingBook(() => Move.moving === true);
 
-  // Room planes
-  planes.configure(THREE, scene, renderer);
-  scene.add(planes.reticle);
+  // Room anchor: the library stays at the same place in the real room (see anchor_vr.js)
+  Anchor.init(renderer, cameraRig);
+
+  // Room planes: their poses are in the session's coordinates, which are the rig's local coordinates,
+  // so they go in the rig (in the scene they were off as soon as the rig was moved, turned or anchored)
+  planes.configure(THREE, cameraRig, renderer);
+  cameraRig.add(planes.reticle);
 
   /**
    * add controllers

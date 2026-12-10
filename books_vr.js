@@ -560,7 +560,12 @@ const LIVE_MS = 100;
 const SMOOTH_MS = 100;
 const HELD_MS = 1500; // an object somebody else carries is tinted until its updates stop for this long
 const HELD_TINT = 0xfff0b0;
-const MAX_LIVE = 50; // objects whose live pose is sent; the others are only sent on release
+// The hub accepts 200 move messages a second from a visitor and closes the socket of one that keeps sending more
+// (hub.js, moveRate). Carrying everything (Select all) used to send 50 objects 10 times a second: the socket was
+// closed, the final moves were lost and the reconnection reloaded the room under the carried objects.
+const MAX_LIVE = 8; // objects whose live pose is sent (80 messages a second); the others are only sent on release
+const FINAL_MS = 15; // one final move every 15 ms (about 65 a second), well under the hub's limit
+const RETRY_MS = 1000; // the connection is down: try again, the moves wait in the queue
 const carried = new Set(); // objects this visitor is carrying
 const incoming = new Map(); // object -> {p0, q0, p1, q1, r1, t0}
 const finals = [];
@@ -575,9 +580,19 @@ const r4 = (x) => Math.round(x * 10000) / 10000 + 0;
 
 const kindOf = (obj) => (obj.userData.kind === "section" ? "section" : "book");
 
-const objectOf = (k, id) => (booksGroup
-  ? booksGroup.children.find((o) => o.userData.id === id && kindOf(o) === k)
-  : undefined);
+// (also an object being carried: it is then in a carrier group or on the controller, not in the books group)
+const objectOf = (k, id) => {
+  let found;
+  if (booksGroup) {
+    booksGroup.traverse((o) => {
+      if (!found && o.userData.id === id && kindOf(o) === k) {
+        found = o;
+      }
+    });
+  }
+
+  return found || [...carried].find((o) => o.userData.id === id && kindOf(o) === k);
+};
 
 // the move message of an object: pose relative to the books group, rotation as the local code saves it
 const moveMessage = (obj, final) => {
@@ -604,12 +619,21 @@ const moveMessage = (obj, final) => {
 
 const drainFinals = () => {
   drainTimer = null;
-  const msg = finals.shift();
-  if (msg && !Hosts.events.sendPresence(msg)) {
-    console.warn("The move was not saved: no connection to the hub");
+  const msg = finals[0];
+  if (!msg) {
+    return;
+  }
+  if (Hosts.events.sendPresence(msg)) {
+    finals.shift();
+  } else {
+    // keep it: it is sent when the connection is back
+    console.warn("No connection to the hub: the moves wait to be sent", finals.length);
+    drainTimer = setTimeout(drainFinals, RETRY_MS);
+
+    return;
   }
   if (finals.length) {
-    drainTimer = setTimeout(drainFinals, 10);
+    drainTimer = setTimeout(drainFinals, FINAL_MS);
   }
 };
 
@@ -631,7 +655,14 @@ export const shareFinal = (obj) => {
   if (!canWrite() || !obj.userData.id) {
     return;
   }
-  finals.push(moveMessage(obj, true));
+  const msg = moveMessage(obj, true);
+  // a newer final move of the same object (an undo, a second move) replaces the one still waiting
+  const queued = finals.findIndex((m) => m.k === msg.k && m.id === msg.id);
+  if (queued >= 0) {
+    finals[queued] = msg;
+  } else {
+    finals.push(msg);
+  }
   if (!drainTimer) {
     drainTimer = setTimeout(drainFinals, 0);
   }
@@ -670,7 +701,8 @@ const resync = async () => {
   try {
     for (const b of await hubJSON(Hosts.urls.books())) {
       const obj = objectOf("book", b._id);
-      if (obj && !carried.has(obj) && Array.isArray(b.position) && Array.isArray(b.rotation)) {
+      const waiting = finals.some((m) => m.k === "book" && m.id === b._id);
+      if (obj && !carried.has(obj) && !waiting && Array.isArray(b.position) && Array.isArray(b.rotation)) {
         onShared({t: "move", k: "book", id: b._id, p: b.position, r: b.rotation, final: true});
       }
     }

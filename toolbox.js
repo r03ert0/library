@@ -9,13 +9,17 @@ import {makePanel, drawPlate, headPose, roundedRect, THEME, FONT} from './panel.
 import * as Selection from './selection.js';
 import * as Sections from './sections_vr.js';
 import * as Keyboard from './keyboard_vr.js';
+import * as Undo from './undo.js';
+import * as Anchor from './anchor_vr.js';
 import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub} from './books_vr.js';
 
 const WIDTH = 0.26;
 // in the hub there are two more rows: the button that starts the alignment to the real room (align_vr.js), and the
 // "Guests can edit" switch (a switch for the owner, a status line for everybody else)
 const EXTRA_ROW = isHub ? 200 : 0;
-const HEIGHT = 0.34 + EXTRA_ROW / 2000;
+// (the row "Undo move" / "Anchor here" is 150 px: 0.075 m)
+const HEIGHT = 0.415 + EXTRA_ROW / 2000;
+const ROOM_ROW = 150;
 const HIDE_BUTTON = 5; // xr-standard: Y on the left controller
 
 let panel = null;
@@ -23,6 +27,10 @@ let booksGroup = null;
 let mode = "open"; // what the trigger does on a book: "open" or "select"
 let confirmDelete = false;
 let confirmTimer = null;
+let confirmAnchor = false;
+let anchorTimer = null;
+let anchorError = "";
+let undoMove = () => {};
 let hideDown = false;
 
 export const getMode = () => mode;
@@ -94,10 +102,38 @@ const deleteSections = () => {
   }
 };
 
+// two presses when it replaces an anchor: the first asks, the second anchors
+const ANCHOR_LABEL = {
+  off: "Anchor here", elsewhere: "Anchor here", searching: "Finding room…", on: "Re-anchor", unsupported: "No anchors"
+};
+const ANCHOR_STATE = {
+  off: "not anchored", elsewhere: "not in this room", searching: "looking for the room", on: "anchored", unsupported: "not supported"
+};
+const anchorPress = () => {
+  const replaces = Anchor.getStatus() !== "off";
+  if (replaces && !confirmAnchor) {
+    confirmAnchor = true;
+    clearTimeout(anchorTimer);
+    anchorTimer = setTimeout(() => {
+      confirmAnchor = false;
+      panel.render();
+    }, 3000);
+
+    return;
+  }
+  confirmAnchor = false;
+  anchorError = "";
+  Anchor.anchorHere().catch((err) => {
+    anchorError = "Could not anchor";
+    console.error("Could not anchor the library:", err.message);
+    panel.render();
+  });
+};
+
 // "Guests can edit": the host decides, so what is drawn is the value the host confirmed (the broadcast), never a guess.
 // The owner gets a switch (a button whose face is drawn here: label on the left, slider on the right); everybody else a status line.
 const drawGuestSwitch = (g, p, m, inner) => {
-  const y = 698;
+  const y = 698 + ROOM_ROW;
   const h = 76;
   const on = guestWrite();
   const state = on === null ? "..." : on ? "on" : "off";
@@ -171,8 +207,20 @@ const draw = (g, p) => {
     });
   }
 
+  const status = Anchor.getStatus();
+  const writable = !(readOnly && !canWrite());
+  say(g, `Room: ${anchorError || ANCHOR_STATE[status]}`, m, 634, {size: 24, color: status === "on" ? THEME.accent : THEME.soft});
+  p.button({x: m, y: 648, w: half, h: 84}, {
+    label: Undo.count() ? `Undo move (${Undo.count()})` : "Undo move", id: "undo",
+    size: 28, disabled: Undo.count() === 0 || !writable, onPress: () => undoMove()
+  });
+  p.button({x: m + half + 16, y: 648, w: half, h: 84}, {
+    label: confirmAnchor ? "Sure?" : ANCHOR_LABEL[status], id: "anchor", active: confirmAnchor, size: 28,
+    disabled: status === "unsupported", onPress: anchorPress
+  });
+
   if (isHub) {
-    p.button({x: m, y: 598, w: inner, h: 84}, {
+    p.button({x: m, y: 598 + ROOM_ROW, w: inner, h: 84}, {
       label: "Align to the room", id: "align", onPress: () => { if (window.Align) { window.Align.open(); } }
     });
   }
@@ -185,11 +233,14 @@ const draw = (g, p) => {
   const hint = mode === "select"
     ? "Trigger adds or removes a book. Squeeze moves everything selected."
     : "Trigger opens a book. Squeeze moves it. Y hides this.";
-  wrap(g, hint, inner).forEach((line, i) => say(g, line, m, 620 + EXTRA_ROW + i * 30, {size: 23}));
+  wrap(g, hint, inner).forEach((line, i) => say(g, line, m, 620 + ROOM_ROW + EXTRA_ROW + i * 30, {size: 23}));
 };
 
-export const init = (group) => {
+export const init = (group, {undo} = {}) => {
   booksGroup = group;
+  if (undo) {
+    undoMove = undo;
+  }
   panel = makePanel({name: "toolbox", width: WIDTH, height: HEIGHT, draw});
   // hovering above the controller, tilted back toward the eyes
   const tilt = -Math.PI / 2 + 0.6;
@@ -197,6 +248,11 @@ export const init = (group) => {
   const up = new Vector3(0, Math.cos(tilt), Math.sin(tilt));
   panel.mesh.position.set(0, 0.07, 0).addScaledVector(up, HEIGHT / 2);
   Selection.onChange(() => panel.render());
+  Undo.onChange(() => panel.render());
+  Anchor.onChange(() => {
+    anchorError = "";
+    panel.render();
+  });
   // the right to write, the owner role and the guest switch change at runtime
   onWriteChange(() => panel.render());
 };

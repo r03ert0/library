@@ -16,6 +16,9 @@ const CANVAS_HEIGHT = 192;
 
 let group = null;
 let call = null;
+// every sign by id, also while it is carried (it is then in a carrier group or on the controller, not in `group`):
+// looking in `group` only made a reconnection during a carry create a second copy of each carried sign
+const signs = new Map();
 
 // the sign: ink-blue plate, a gold bar on the left, the name in white
 const drawSign = (title, canvas) => {
@@ -67,15 +70,19 @@ const create = ({id, title, position, rotation}) => {
   mesh.position.set(...position);
   mesh.rotation.set(...rotation);
   group.add(mesh);
+  signs.set(id, mesh);
 
   return mesh;
 };
 
-const find = (id) => group.children.find((o) => o.userData.kind === "section" && o.userData.id === id);
+const find = (id) => signs.get(id);
 
 const dispose = (mesh) => {
   Selection.deselect(mesh);
-  group.remove(mesh);
+  signs.delete(mesh.userData.id);
+  if (mesh.parent) {
+    mesh.parent.remove(mesh);
+  }
   mesh.geometry.dispose();
   mesh.material.map.dispose();
   mesh.material.dispose();
@@ -114,7 +121,7 @@ const resync = async () => {
   try {
     const list = await call("list");
     const ids = new Set(list.map((s) => s.id));
-    for (const mesh of group.children.filter((o) => o.userData.kind === "section" && !ids.has(o.userData.id))) {
+    for (const mesh of [...signs.values()].filter((o) => !ids.has(o.userData.id))) {
       dispose(mesh);
     }
     for (const section of list) {

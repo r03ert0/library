@@ -283,7 +283,8 @@ const Hosts = (() => {
             },
             // fire and forget (no `delivered` answer expected); false when the socket is down
             sendPresence: (obj) => {
-                if (!socket) {
+                // a closed socket drops what it is given without an error: say it was not sent
+                if (!socket || socket.readyState !== WebSocket.OPEN) {
                     return false;
                 }
                 try {
