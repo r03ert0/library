@@ -14,6 +14,7 @@ const db = require("./db.js");
 const notes = require("./notes.js");
 const library = require("./library.js");
 const sections = require("./sections.js");
+const layouts = require("./layouts.js");
 
 // `bookmark`, `note`, `move` and `section` are the only writes: they need a token created with `write` (see tokens.js)
 const OPS = ["books", "book", "read", "cover", "info", "sections", "check", "bookmark", "note", "move", "section", "settings"];
@@ -342,6 +343,7 @@ const startHost = (options = {}) => {
 
   // Move of one book or one section header: only `position` and `rotation`, in the shapes the local code saves
   const moveOp = async (move, scope) => {
+    await layouts.beforeChange();
     if (move.k === "section") {
       // sections.run("edit") checks the section exists and sets only these fields (and `modified`)
       try {
@@ -364,6 +366,7 @@ const startHost = (options = {}) => {
       throw new OpError(400, err.message);
     }
     try {
+      await layouts.beforeChange();
       const out = await sections.run(parsed.action, parsed.input);
       // after an edit the whole section is answered, so that the hub can tell the others
       const section = parsed.action === "edit" ? await sections.one(parsed.input.id) : out;

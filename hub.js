@@ -524,14 +524,19 @@ const createHub = (options = {}) => {
     v.chain = v.chain.then(async () => {
       v.moves.delete(`${move.k}:${move.id}`);
       if (!entry.ws) {
+        // the host is away: say so, the visitor sends it again later (it used to be dropped without a word)
+        safeSend(v.ws, {t: "rejected", k: move.k, id: move.id, p: move.p, status: 503});
+
         return;
       }
       const {final, ...args} = move;
       const {status} = await callHost(entry, request, v.token, {op: "move", args});
       if (status === 200) {
+        // to the sender: saved (it keeps the move until then); to the others: the move
+        safeSend(v.ws, {t: "saved", k: move.k, id: move.id, p: move.p});
         broadcastMove(entry, v, move);
       } else {
-        safeSend(v.ws, {t: "rejected", k: move.k, id: move.id, status});
+        safeSend(v.ws, {t: "rejected", k: move.k, id: move.id, p: move.p, status});
       }
     }).catch(() => null);
   };

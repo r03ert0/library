@@ -210,7 +210,7 @@ const Hosts = (() => {
                 } else if (msg && msg.t === "settings" && typeof msg.guestWrite === "boolean") {
                     lastSettings = { guestWrite: msg.guestWrite };
                     settingsHandlers.forEach((fn) => fn(lastSettings));
-                } else if (msg && (msg.t === "move" || msg.t === "section" || msg.t === "rejected")) {
+                } else if (msg && (msg.t === "move" || msg.t === "section" || msg.t === "rejected" || msg.t === "saved")) {
                     sharedHandlers.forEach((fn) => fn(msg));
                 } else if (msg && (msg.t === "pose" || msg.t === "roster" || msg.t === "join" || msg.t === "leave")) {
                     if (msg.t === "roster" && /^[0-9a-f]{8}$/.test(String(msg.you))) {
@@ -255,7 +255,7 @@ const Hosts = (() => {
                 return selfId;
             },
             // shared changes of the writers: fn(msg) for {t:"move", k, id, p, r|q, final, from}, {t:"section", action, section}
-            // and, for our own final moves the host refused, {t:"rejected", k, id, status}
+            // and, for our own final moves, {t:"saved", k, id, p} once the host saved it or {t:"rejected", k, id, p, status}
             onShared: (fn) => sharedHandlers.add(fn),
             // the latest {guestWrite} the hub told us (null before the first message), and fn({guestWrite}) on each change
             get settings() {

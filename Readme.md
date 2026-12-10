@@ -73,7 +73,13 @@ The routes behind this (`POST /?mode=pick`, `POST /?mode=add`, `POST /?mode=iden
 | `viewer.html?file=<id>` | the reader (PDF, epub, djvu) with table of contents, bookmarks and notes |
 | `hosts.html` | on a hub: the list of connected hosts |
 
-In the 3D room the right laser selects. In "Open" mode the trigger on a book opens it in the reader. If a reader page is open for the same visitor (a tablet, for example), the book opens there, not in the headset. The left-hand toolbox (Y button shows or hides it) has Open/Select mode, Select all, Clear, the section headers tools, "Align to the room" and, for the owner, "Guests can edit".
+In the 3D room the right laser selects. In "Open" mode the trigger on a book opens it in the reader. If a reader page is open for the same visitor (a tablet, for example), the book opens there, not in the headset. The left-hand toolbox (Y button shows or hides it) has Open/Select mode, Select all, Clear, the section headers tools, Undo move, the room anchor, "Align to the room" and, for the owner, "Guests can edit".
+
+- **Moving**: squeeze the right grip on a book to carry it. If it is part of a selection (Select mode, or Select all), the whole selection is carried. The right thumbstick pushes or pulls what you carry.
+- **Saving**: the toolbox says **Saving… n** while moves are on their way to the database, and **All saved** once the host has confirmed every one. Through a hub each move is confirmed by the host; a refused one is sent again (waiting longer each time, for about 4 minutes), and one without an answer after a minute is compared with what the host has and sent again if needed. Do not leave while "Saving" is shown: the page warns if you close it, and leaving AR shows a message on the page until all is saved. "n not saved" means some moves were given up: move those books again.
+- **Layout history**: the host keeps snapshots of where every book and section header is (the last 20; one is taken before a batch of moves that comes after a 2-minute pause, and at least every 10 minutes while moving). To put a lost or spoiled arrangement back, on the machine that holds the library: `node layouts-cli.js list`, then `node layouts-cli.js restore <n>` (it only counts) and `node layouts-cli.js restore <n> --apply`, then reload the room. The current layout is stored first, so a restore can be undone the same way; `node layouts-cli.js save` stores one by hand.
+- **Undo move**: puts the last carried book or group back where it was, and saves it again. It keeps the last 30 moves for as long as the page is open (a reload clears it). A squeeze that moved nothing is not recorded.
+- **Room anchor**: a WebXR session starts its coordinates wherever the headset is, so without an anchor the library is placed relative to where you started (or last recentered). Put the library where you want it and press **Anchor here**: the headset keeps a persistent anchor (Meta Quest Browser) and the page remembers it. In later sessions in the same room the library comes back to the same place; the status line in the toolbox says "anchored", "looking for the room" or "not in this room". **Re-anchor** (press twice) replaces it. The saved positions of the books are not changed by anchoring, and A / X still brings you back after teleporting. The anchor is kept per browser and per page address.
 
 ## Sharing the library: hub, host and tokens
 
@@ -127,7 +133,7 @@ What a token can do:
 ## The 3D room with other people
 
 - **Presence**: the other visitors appear as floating goggles with a name label (the token's label) and small hand markers. Positions are sent about 15 times a second and smoothed. You never see your own avatar. A visitor with a `--private` token is not shown.
-- **Shared changes**: with write access, moving a book shows live for the others while it is carried, and the final position is saved on the host when it is released. If two writers move the same thing, the last one wins.
+- **Shared changes**: with write access, moving a book shows live for the others while it is carried, and the final position is saved on the host when it is released. If two writers move the same thing, the last one wins. The hub accepts at most 200 move messages a second from a visitor and closes the connection of one that keeps sending more, so the room sends live positions for at most 8 carried objects (the others jump to their place on release) and the final positions at about 65 a second; carrying the whole library takes a few seconds to save. Final positions that cannot be sent (connection down) wait and are sent after the reconnection.
 - **Same physical room**: each headset starts its own coordinate system, so two people in the same real room would not see each other where they really are. Use **Align to the room** (it opens when you enter AR, from the toolbox, or by clicking the right thumbstick): touch landmark A with the right controller and pull the trigger, then landmark B. Both people use the same two real spots, A first. A becomes the origin and A→B the +X axis. Use points 2 m or more apart: a short distance turns a small error into a big rotation. After calibration a pole stands at A and one at B, so you can compare them with the other person. The alignment lasts for the page session.
 - **Testing alone**: `tools/bot.js` is a fake visitor (needs Node 22+; run it from a computer, it is not served to browsers). It walks in the room and, with a writer token and `--move-books N`, nudges books and always puts them back. In the room it is named after its token's label.
 
@@ -146,7 +152,7 @@ HUB=1 HOST=127.0.0.1 PORT=8888 NO_HTTPS=1 NO_BROWSER=1 HUB_TRUST_PROXY=1 \
 
 The reverse proxy (Apache, nginx, Caddy) must pass websockets for `/_host` and `/h/<hostId>/_events`, keep the `Host` header, and set `X-Forwarded-Proto`. The hub checks that the `Origin` of the visitor websocket equals its own host.
 
-Update the hub by copying the code (without `node_modules`, certificates and personal data) and restarting the service.
+Update the hub by copying the code (without `node_modules`, certificates and personal data) and restarting the service. The hub serves its own copy of the client files (the 3D room, the list, the reader), so a change to them reaches visitors only once the hub is updated; updating the host is not enough. `git archive HEAD` gives a clean copy of the committed files. Restart the service whenever `library.js` changes (its list of files that may be served is read at start), and run `npm install` there if `package.json` changed.
 
 ## Tests
 
@@ -156,19 +162,20 @@ Update the hub by copying the code (without `node_modules`, certificates and per
 MONGO_DB_NAME=library_test_tmp node --test tokens.spec.js
 MONGO_DB_NAME=library_test_tmp node --test relay.spec.js
 node --test align.spec.js
+MONGO_DB_NAME=library_test_tmp node --test layouts.spec.js
 MONGO_DB_NAME=library_test_tmp node --test bookmarks.spec.js
 node --test identifiers.spec.js
 MONGO_DB_NAME=library_test_tmp node --test identify.spec.js
 ```
 
-They cover the relay protocol, tokens, the write paths, presence, shared changes, the owner switch and the alignment maths. The 3D interaction (controllers, the toolbox, the markers) can only be checked in a headset or with the Immersive Web Emulator.
+They cover the relay protocol, tokens, the write paths, presence, shared changes, the owner switch, the alignment maths and the layout history. The 3D interaction (controllers, the toolbox, the markers) can only be checked in a headset or with the Immersive Web Emulator.
 
 ## Files
 
 Each file's first line says whether it is server-side or client-side code.
 
-- Server: `app.js` (entry), `server.js`, `library.js` (HTTP routes and the list of files that may be served), `db.js`, `book_info.js`, `notes.js`, `sections.js`, `covers.js`, `bookmarks.js`, `relink.js`, `add_books.js`, `identifiers.js`, `identify.js` (with `identify_worker.js`), `lookup.js`, `bookmarks-cli.js`, `hub.js`, `host.js`, `tokens.js`, `tokens-cli.js`.
-- Client: `list.*`, `viewer.*`, `index.*`, `books_vr.js`, `room.js`, `panel.js`, `toolbox.js`, `keyboard_vr.js`, `selection.js`, `sections_vr.js`, `presence_vr.js`, `align_vr.js`, `hosts.js`, `hosts.html`, `hosts_page.js` and the vendored viewers `viewer-pdf/`, `viewer-epub/`, `viewer-djvu/`.
+- Server: `app.js` (entry), `server.js`, `library.js` (HTTP routes and the list of files that may be served), `db.js`, `book_info.js`, `notes.js`, `sections.js`, `covers.js`, `bookmarks.js`, `relink.js`, `add_books.js`, `identifiers.js`, `identify.js` (with `identify_worker.js`), `lookup.js`, `bookmarks-cli.js`, `layouts.js`, `layouts-cli.js`, `hub.js`, `host.js`, `tokens.js`, `tokens-cli.js`.
+- Client: `list.*`, `viewer.*`, `index.*`, `books_vr.js`, `room.js`, `panel.js`, `toolbox.js`, `keyboard_vr.js`, `selection.js`, `sections_vr.js`, `presence_vr.js`, `align_vr.js`, `undo.js`, `anchor_vr.js`, `hosts.js`, `hosts.html`, `hosts_page.js` and the vendored viewers `viewer-pdf/`, `viewer-epub/`, `viewer-djvu/`.
 - A new client file must be added to the allowlist in `library.js`, and, for the desktop app, to `FILES` in `library-desktop/scripts/prepare-library.js`.
 
 The design notes are in `docs/6.plan_book-hosts.md` (outside this repository, next to it).

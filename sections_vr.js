@@ -167,10 +167,11 @@ export const rename = async (mesh, title) => {
   Selection.refresh(mesh);
 };
 
-export const save = (mesh) => call("edit", {
+// position and rotation as read when the move ended (default: now)
+export const save = (mesh, position = mesh.position.toArray(), rotation = mesh.rotation.toArray()) => call("edit", {
   id: mesh.userData.id,
-  position: mesh.position.toArray(),
-  rotation: [mesh.rotation.x, mesh.rotation.y, mesh.rotation.z]
+  position,
+  rotation: rotation.slice(0, 3)
 });
 
 export const remove = async (mesh) => {

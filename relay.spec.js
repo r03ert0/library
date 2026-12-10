@@ -1273,6 +1273,7 @@ test("moves: a final move is saved by the host first, and shown to the others on
   assert.deepStrictEqual(movesOf(b)[0], {t: "move", k: "book", id: MID, p: [1, 1.5, -2], final: true, r: [0, 0.5, 0, "XYZ"], from: idA});
   assert.strictEqual(movesOf(a).length, 0, "not back to the sender");
   assert.strictEqual(a.log.filter((m) => m.t === "rejected").length, 0);
+  assert.deepStrictEqual(a.log.filter((m) => m.t === "saved"), [{t: "saved", k: "book", id: MID, p: [1, 1.5, -2]}], "the sender is told it is saved");
 
   // a refused write is not shown to anybody; the sender is told
   b.log.length = 0;
@@ -1281,7 +1282,7 @@ test("moves: a final move is saved by the host first, and shown to the others on
   await waitFor(async () => held.length === 2);
   answer(held[1].host, held[1].msg, 403);
   await waitFor(async () => a.log.some((m) => m.t === "rejected"));
-  assert.deepStrictEqual(a.log.find((m) => m.t === "rejected"), {t: "rejected", k: "book", id: "d".repeat(24), status: 403});
+  assert.deepStrictEqual(a.log.find((m) => m.t === "rejected"), {t: "rejected", k: "book", id: "d".repeat(24), p: [1, 1.5, -2], status: 403});
   await sleep(300);
   assert.strictEqual(movesOf(b).length + movesOf(c).length, 0, "a rejected write is not broadcast");
 
@@ -1331,6 +1332,9 @@ test("moves: final moves are saved by the real host (DB), only for writers and b
   assert.strictEqual(doc.title, "Writable book", "no other field changed");
   assert.deepStrictEqual(movesOf(reader)[0], {t: "move", k: "book", id: w.wb, p: [1.25, 1.5, -2], final: true, r: [0.1, 0.2, 0.3, "XYZ"], from: idW});
   assert.strictEqual(movesOf(writer).length, 0, "never echoed");
+  // but the sender is told it was saved (it keeps the move until then, see books_vr.js)
+  await waitFor(async () => writer.log.some((m) => m.t === "saved"));
+  assert.deepStrictEqual(writer.log.find((m) => m.t === "saved"), {t: "saved", k: "book", id: w.wb, p: [1.25, 1.5, -2]});
   // it is saved before it is shown: a visitor who reads the books now sees the new position
   const listed = JSON.parse((await get(w.hubP, `/h/${w.id}/api/books`, {Authorization: `Bearer ${w.t.reader}`})).body).find((b) => b._id === w.wb);
   assert.deepStrictEqual([listed.position, listed.rotation], [[1.25, 1.5, -2], [0.1, 0.2, 0.3, "XYZ"]]);

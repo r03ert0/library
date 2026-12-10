@@ -163,7 +163,7 @@ export const updateDB = (id, data) => dbCall("update", [{_id: id}, {$set: data}]
 export const books = () => (readOnly ? hubJSON(Hosts.urls.books()) : dbCall("find", []));
 
 // A short message on the page (visible outside an immersive session)
-const notice = (text, href) => {
+export const notice = (text, href) => {
   console.warn(text, href || "");
   const el = document.createElement("div");
   el.style.cssText = "position:fixed;left:50%;top:1rem;transform:translateX(-50%);z-index:10;padding:.6rem 1rem;background:#0e1628;color:#fff;border:2px solid #ffd34e;border-radius:.5rem;font:16px sans-serif";
@@ -617,6 +617,147 @@ const moveMessage = (obj, final) => {
   return {t: "move", k, id: obj.userData.id, p: [r4(p.x), r4(p.y), r4(p.z)], r, final};
 };
 
+/*
+Every move is checked until it is saved. A final move stays in `unsaved` until the hub says the host saved it
+({t:"saved"}); a refused one ({t:"rejected"}) is sent again; one without an answer after ACK_TIMEOUT_MS (an older hub,
+or the host went away while the hub was saving) is compared with what the host has, and sent again if it differs.
+The toolbox shows how many moves are not saved yet (onSaveChange / saveState).
+*/
+const ACK_TIMEOUT_MS = 60000; // the hub saves one move at a time through the host: a big carry can take a while
+const CHECK_MS = 5000;
+const MAX_TRIES = 8; // retries wait 1, 2, 4 ... 128 s: about 4 minutes in all (the host may be asleep a while)
+const unsaved = new Map(); // "k:id" -> {obj, msg, sentAt, tries}
+const saveListeners = new Set();
+let failedSaves = 0;
+let localPending = 0; // local mode: database writes not answered yet
+let checkTimer = null;
+const keyOf = (m) => `${m.k}:${m.id}`;
+const saveChanged = () => saveListeners.forEach((fn) => fn());
+export const onSaveChange = (fn) => {
+  saveListeners.add(fn);
+
+  return () => saveListeners.delete(fn);
+};
+// {pending, failed}: moves not saved yet, moves given up after MAX_TRIES
+export const saveState = () => ({pending: unsaved.size + localPending, failed: failedSaves});
+
+const enqueue = (msg) => {
+  // a newer final move of the same object (an undo, a second move) replaces the one still waiting
+  const queued = finals.findIndex((m) => keyOf(m) === keyOf(msg));
+  if (queued >= 0) {
+    finals[queued] = msg;
+  } else {
+    finals.push(msg);
+  }
+  if (!drainTimer) {
+    // eslint-disable-next-line no-use-before-define
+    drainTimer = setTimeout(drainFinals, 0);
+  }
+};
+
+const resend = (key) => {
+  const entry = unsaved.get(key);
+  if (!entry) {
+    return;
+  }
+  if (carried.has(entry.obj)) {
+    return; // carried again: its next release sends it
+  }
+  entry.tries += 1;
+  if (entry.tries > MAX_TRIES) {
+    console.error("The move could not be saved:", key);
+    unsaved.delete(key);
+    failedSaves += 1;
+    saveChanged();
+
+    return;
+  }
+  entry.msg = moveMessage(entry.obj, true);
+  entry.sentAt = 0;
+  enqueue(entry.msg);
+};
+
+const near = (a, b, n) => Array.isArray(a) && Array.isArray(b) && a.slice(0, n).every((x, i) => Math.abs(x - b[i]) < 0.002);
+
+// moves sent long ago without an answer: compare with what the host has
+const checkUnsaved = async () => {
+  checkTimer = null;
+  const now = performance.now();
+  const late = [...unsaved.entries()].filter(([, e]) => e.sentAt && now - e.sentAt > ACK_TIMEOUT_MS);
+  if (late.length) {
+    try {
+      const [books, signs] = await Promise.all([hubJSON(Hosts.urls.books()), hubJSON(Hosts.urls.sections())]);
+      const saved = new Map([
+        ...books.map((b) => [`book:${b._id}`, b]),
+        ...signs.map((x) => [`section:${x.id}`, x])
+      ]);
+      for (const [key, entry] of late) {
+        if (unsaved.get(key) !== entry || !entry.sentAt) {
+          continue; // changed meanwhile
+        }
+        const doc = saved.get(key);
+        if (doc && near(doc.position, entry.msg.p, 3) && near(doc.rotation, entry.msg.r, 3)) {
+          unsaved.delete(key);
+        } else {
+          resend(key);
+        }
+      }
+      saveChanged();
+    } catch(err) {
+      // no connection: checked again later
+    }
+  }
+  if (unsaved.size) {
+    checkTimer = setTimeout(checkUnsaved, CHECK_MS);
+  }
+};
+
+const track = (msg, obj) => {
+  const key = keyOf(msg);
+  const entry = unsaved.get(key);
+  unsaved.set(key, {obj, msg, sentAt: 0, tries: entry ? entry.tries : 0});
+  if (!checkTimer) {
+    checkTimer = setTimeout(checkUnsaved, CHECK_MS);
+  }
+  saveChanged();
+};
+
+// local mode: a database write; tried again (up to MAX_TRIES) if it fails
+export const trackLocal = (write, tries = 1) => {
+  localPending += 1;
+  saveChanged();
+  write()
+    .catch((err) => {
+      if (tries >= MAX_TRIES) {
+        console.error("Could not save the position:", err.message);
+        failedSaves += 1;
+
+        return null;
+      }
+
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          trackLocal(write, tries + 1);
+          resolve();
+        }, 1000 * tries);
+      });
+    })
+    .finally(() => {
+      localPending -= 1;
+      saveChanged();
+    });
+};
+
+// leaving the page (or the immersive session) with moves not saved yet: warn
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", (e) => {
+    if (saveState().pending > 0) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
+}
+
 const drainFinals = () => {
   drainTimer = null;
   const msg = finals[0];
@@ -625,6 +766,10 @@ const drainFinals = () => {
   }
   if (Hosts.events.sendPresence(msg)) {
     finals.shift();
+    const entry = unsaved.get(keyOf(msg));
+    if (entry) {
+      entry.sentAt = performance.now();
+    }
   } else {
     // keep it: it is sent when the connection is back
     console.warn("No connection to the hub: the moves wait to be sent", finals.length);
@@ -656,21 +801,25 @@ export const shareFinal = (obj) => {
     return;
   }
   const msg = moveMessage(obj, true);
-  // a newer final move of the same object (an undo, a second move) replaces the one still waiting
-  const queued = finals.findIndex((m) => m.k === msg.k && m.id === msg.id);
-  if (queued >= 0) {
-    finals[queued] = msg;
-  } else {
-    finals.push(msg);
-  }
-  if (!drainTimer) {
-    drainTimer = setTimeout(drainFinals, 0);
-  }
+  track(msg, obj);
+  enqueue(msg);
 };
 
 const onShared = (m) => {
-  if (m.t === "rejected") {
-    console.warn("The host did not save the move:", m.k, m.id, m.status);
+  if (m.t === "saved" || m.t === "rejected") {
+    const key = keyOf(m);
+    const entry = unsaved.get(key);
+    // only the answer to the move last sent: a newer one of the same object may be waiting
+    if (!entry || finals.some((f) => keyOf(f) === key) || (m.p && !near(m.p, entry.msg.p, 3))) {
+      return;
+    }
+    if (m.t === "saved") {
+      unsaved.delete(key);
+      saveChanged();
+    } else {
+      console.warn("The host did not save the move, sending it again:", m.k, m.id, m.status);
+      setTimeout(() => resend(key), RETRY_MS * 2 ** Math.min(entry.tries, 7));
+    }
 
     return;
   }
@@ -701,7 +850,7 @@ const resync = async () => {
   try {
     for (const b of await hubJSON(Hosts.urls.books())) {
       const obj = objectOf("book", b._id);
-      const waiting = finals.some((m) => m.k === "book" && m.id === b._id);
+      const waiting = unsaved.has(`book:${b._id}`);
       if (obj && !carried.has(obj) && !waiting && Array.isArray(b.position) && Array.isArray(b.rotation)) {
         onShared({t: "move", k: "book", id: b._id, p: b.position, r: b.rotation, final: true});
       }

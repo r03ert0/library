@@ -11,7 +11,7 @@ import * as Sections from './sections_vr.js';
 import * as Keyboard from './keyboard_vr.js';
 import * as Undo from './undo.js';
 import * as Anchor from './anchor_vr.js';
-import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub} from './books_vr.js';
+import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub, saveState, onSaveChange} from './books_vr.js';
 
 const WIDTH = 0.26;
 // in the hub there are two more rows: the button that starts the alignment to the real room (align_vr.js), and the
@@ -210,6 +210,10 @@ const draw = (g, p) => {
   const status = Anchor.getStatus();
   const writable = !(readOnly && !canWrite());
   say(g, `Room: ${anchorError || ANCHOR_STATE[status]}`, m, 634, {size: 24, color: status === "on" ? THEME.accent : THEME.soft});
+  // whether every move is saved: do not leave while "Saving" is shown
+  const {pending, failed} = saveState();
+  const saving = failed ? `${failed} not saved` : pending ? `Saving… ${pending}` : "All saved";
+  say(g, saving, W - m, 634, {size: 24, align: "right", color: failed ? THEME.danger : pending ? "#ffd34e" : THEME.soft});
   p.button({x: m, y: 648, w: half, h: 84}, {
     label: Undo.count() ? `Undo move (${Undo.count()})` : "Undo move", id: "undo",
     size: 28, disabled: Undo.count() === 0 || !writable, onPress: () => undoMove()
@@ -249,6 +253,16 @@ export const init = (group, {undo} = {}) => {
   panel.mesh.position.set(0, 0.07, 0).addScaledVector(up, HEIGHT / 2);
   Selection.onChange(() => panel.render());
   Undo.onChange(() => panel.render());
+  // the count changes many times a second while a big move is saved: draw at most every 250 ms
+  let saveTimer = null;
+  onSaveChange(() => {
+    if (!saveTimer) {
+      saveTimer = setTimeout(() => {
+        saveTimer = null;
+        panel.render();
+      }, 250);
+    }
+  });
   Anchor.onChange(() => {
     anchorError = "";
     panel.render();

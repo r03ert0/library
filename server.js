@@ -11,6 +11,7 @@ const path = require("path");
 const os = require('os');
 const homedir = path.join(os.homedir(), "/");
 const db = require('./db.js');
+const layouts = require('./layouts.js');
 const notes = require('./notes.js');
 const relink = require('./relink.js');
 const sections = require('./sections.js');
@@ -203,7 +204,9 @@ const wsmessage = (uid, event) => {
       send(uid, {type: "section", callbackId, error: "Invalid section request"});
       break;
     }
-    sections.run(op, input)
+    // a change of the room's layout: the layout history may take a snapshot first (layouts.js)
+    (op === "list" ? Promise.resolve() : layouts.beforeChange())
+      .then(() => sections.run(op, input))
       .then((content) => {
         send(uid, {type: "section", callbackId, content});
       })
@@ -229,7 +232,10 @@ const wsmessage = (uid, event) => {
       send(uid, {type: "book", callbackId, error: err.message});
       break;
     }
-    db[fn](...args)
+    // moving a book changes the room's layout: the layout history may take a snapshot first (layouts.js)
+    const set = fn === "update" && args[1] && args[1].$set;
+    (set && ("position" in set || "rotation" in set) ? layouts.beforeChange() : Promise.resolve())
+      .then(() => db[fn](...args))
       .then((content) => (["find", "findOne"].includes(fn) ? notes.withCounts(content) : content))
       .then((content) => {
         send(uid, {type: "book", callbackId, content});

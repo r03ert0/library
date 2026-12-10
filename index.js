@@ -138,12 +138,12 @@ const saveMoved = (obj) => {
 
     return;
   }
-  const save = obj.userData.kind === "section"
-    ? Sections.save(obj)
-    : Books.updateDB(obj.userData.id, {position: obj.position.toArray(), rotation: obj.rotation.toArray()});
-  save.catch((err) => {
-    console.error("Could not save the position:", err.message);
-  });
+  // the pose is read now: a later move of the same object must not change what this write sends
+  const position = obj.position.toArray();
+  const rotation = obj.rotation.toArray();
+  Books.trackLocal(() => (obj.userData.kind === "section"
+    ? Sections.save(obj, position, rotation)
+    : Books.updateDB(obj.userData.id, {position, rotation})));
 };
 
 const handleRightHandSqueezeStart = () => {
@@ -393,6 +393,20 @@ const initThree = async () => {
   // Teleport
   Teleport.init(scene, renderer, cameraRig);
   Teleport.setHoldingBook(() => Move.moving === true);
+
+  // leaving the room while moves are still being saved: say so on the page, and again when it is done
+  renderer.xr.addEventListener('sessionend', () => {
+    const {pending} = Books.saveState();
+    if (pending > 0) {
+      Books.notice(`Saving ${pending} moves: keep this page open until it says "All saved".`);
+      const off = Books.onSaveChange(() => {
+        if (Books.saveState().pending === 0) {
+          Books.notice("All saved.");
+          off();
+        }
+      });
+    }
+  });
 
   // Room anchor: the library stays at the same place in the real room (see anchor_vr.js)
   Anchor.init(renderer, cameraRig);
