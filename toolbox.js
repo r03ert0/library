@@ -1,7 +1,7 @@
 // toolbox.js
 // client-side code
-// The toolbox floating above the left controller: choose what the trigger does (open or select
-// books), select all / none, and manage the section headers. The right laser presses its buttons.
+// The toolbox floating above the left controller: choose what the trigger does (open, preview or
+// select books), select all / none, and manage the section headers. The right laser presses its buttons.
 // Button Y on the left controller shows or hides it.
 
 import {Vector3} from './node_modules/three/build/three.module.js';
@@ -26,7 +26,7 @@ const HIDE_BUTTON = 5; // xr-standard: Y on the left controller
 
 let panel = null;
 let booksGroup = null;
-let mode = "open"; // what the trigger does on a book: "open" or "select"
+let mode = "open"; // what the trigger does on a book: "open", "preview" or "select"
 let confirmDelete = false;
 let confirmTimer = null;
 let confirmAnchor = false;
@@ -182,8 +182,10 @@ const draw = (g, p) => {
   say(g, count ? `${count} selected` : "Nothing selected", W - m, 66, {align: "right", color: count ? THEME.accent : THEME.soft, size: 26});
 
   say(g, "Trigger on a book", m, 124, {size: 24});
-  p.button({x: m, y: 138, w: half, h: 84}, {label: "Open", id: "open", active: mode === "open", onPress: () => { mode = "open"; }});
-  p.button({x: m + half + 16, y: 138, w: half, h: 84}, {label: "Select", id: "select", active: mode === "select", onPress: () => { mode = "select"; }});
+  const third = (inner - 24) / 3;
+  [["open", "Open"], ["preview", "Preview"], ["select", "Select"]].forEach(([id, label], i) => {
+    p.button({x: m + i * (third + 12), y: 138, w: third, h: 84}, {label, id, size: 30, active: mode === id, onPress: () => { mode = id; }});
+  });
 
   p.button({x: m, y: 248, w: half, h: 84}, {
     label: "Select all", id: "all", onPress: () => Selection.selectAll(booksGroup)
@@ -236,9 +238,11 @@ const draw = (g, p) => {
   }
 
   g.font = `500 23px ${FONT}`;
-  const hint = mode === "select"
-    ? "Trigger adds or removes a book. Squeeze moves everything selected."
-    : "Trigger opens a book. Squeeze moves it. Y hides this.";
+  const hint = {
+    open: "Trigger opens a book. Squeeze moves it. Y hides this.",
+    preview: "Trigger previews a book. Squeeze moves it. Y hides this.",
+    select: "Trigger adds or removes a book. Squeeze moves everything selected."
+  }[mode];
   wrap(g, hint, inner).forEach((line, i) => say(g, line, m, 620 + ROOM_ROW + EXTRA_ROW + i * 30, {size: 23}));
 };
 

@@ -142,10 +142,11 @@ export const getIntersection = (controller) => {
 export const intersectionStart = (hit) => {
   const panel = hit.object.userData.panel;
   const button = panel.at(hit.uv);
+  const point = {x: hit.uv.x * panel.canvas.width, y: (1 - hit.uv.y) * panel.canvas.height};
   if (current && current.panel !== panel) {
     setHover(current.panel, null);
   }
-  current = {panel, button};
+  current = {panel, button, point};
   setHover(panel, button && !button.disabled ? button.id : null);
 };
 
@@ -163,7 +164,7 @@ export const hoveredPanel = () => (current ? current.panel : null);
 export const press = () => {
   const button = current && current.button;
   if (button && !button.disabled && button.onPress) {
-    button.onPress();
+    button.onPress(current.point); // canvas pixels, for bars and sliders
     current.panel.render();
   }
 

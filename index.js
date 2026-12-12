@@ -19,6 +19,7 @@ import * as Toolbox from './toolbox.js';
 import * as Presence from './presence_vr.js';
 import * as Undo from './undo.js';
 import * as Anchor from './anchor_vr.js';
+import * as Preview from './preview_vr.js';
 // (align_vr.js is imported dynamically in hub mode only)
 
 let camera, cameraRig, controls, renderer, scene;
@@ -397,6 +398,7 @@ const initThree = async () => {
   await Books.init(scene);
   await Sections.init(Books.booksGroup, Books.sectionCall);
   Keyboard.init(scene);
+  Preview.init(scene);
   Toolbox.init(Books.booksGroup, {undo: undoMove});
 
   // Tractor
@@ -404,7 +406,8 @@ const initThree = async () => {
 
   // Teleport
   Teleport.init(scene, renderer, cameraRig);
-  Teleport.setHoldingBook(() => Move.moving === true);
+  // (on the preview window the same stick turns pages)
+  Teleport.setHoldingBook(() => Move.moving === true || Preview.isPointed());
 
   // leaving the room while moves are still being saved: say so on the page, and again when it is done
   renderer.xr.addEventListener('sessionend', () => {
@@ -484,6 +487,7 @@ const initThree = async () => {
     () => { Teleport.update(rightHand, floor); },
     () => { Books.update(); },
     () => { Toolbox.update(); },
+    () => { if (Move.moving === false) { Preview.update(); } },
     () => { updateTractor(); }
   );
 
@@ -505,7 +509,12 @@ const initThree = async () => {
         return true;
       }
       const {userData: book} = Books.selectedBook;
-      const {title, path, url, id} = book;
+      const {title, path, url, id, name} = book;
+      if (Toolbox.getMode() === "preview") {
+        Preview.open({id, title: name, path, url});
+
+        return true;
+      }
       console.log("open book:", title, path, url);
       Books.openBook({id, title, path, url});
 
