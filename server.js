@@ -16,6 +16,7 @@ const notes = require('./notes.js');
 const relink = require('./relink.js');
 const sections = require('./sections.js');
 const {createHub} = require('./hub.js');
+const invitations = require('./invitations.js');
 const {startHost} = require('./host.js');
 
 console.log({homedir});
@@ -333,6 +334,7 @@ const startServer = (options = {}) => {
     // a broken host setup (bad address, unreadable key) must not take the local library down with it
     try {
       host = startHost({hubUrl});
+      invitations.setSharing(() => ({hubUrl, hostId: host.hostId, connected: host.connected}));
     } catch(err) {
       console.log(`host: not connecting to the hub (${err.message})`);
     }

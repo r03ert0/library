@@ -341,6 +341,25 @@ button, input { font: inherit; color: inherit; }
 
 .dialog__error { margin: 0; color: var(--danger); }
 
+.invites { margin: 0; padding: 0; list-style: none; }
+
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.invite__name { font-weight: 600; overflow-wrap: anywhere; }
+.invite__detail { color: var(--ink-soft); font-size: 0.875rem; }
+.invite__actions { display: flex; align-items: baseline; gap: 0.75rem; margin-left: auto; }
+.invite__delete { color: var(--danger); }
+.invite__link { width: 100%; }
+.invite__edit { flex: 1; min-width: 10rem; }
+.invites__own { display: flex; align-items: baseline; gap: 0.5rem; }
+
 .field { display: flex; flex-direction: column; gap: 0.25rem; }
 
 .field__label { font-size: 0.9375rem; font-weight: 600; }

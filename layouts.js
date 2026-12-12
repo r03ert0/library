@@ -5,6 +5,8 @@
 //   sections: [{_id, title, position, rotation}]}. The last KEEP are kept.
 // A snapshot is taken automatically before a position change that comes after a pause (QUIET_MS), and at
 // least every EVERY_MS while changes go on; an identical layout is not stored twice. Restore with layouts-cli.js.
+// Named arrangements (collection `arrangements`: {_id, name, created, books, sections}) are saved and loaded by hand
+// from the list page (`manage`), and are kept until deleted.
 
 const crypto = require("crypto");
 const db = require("./db.js");
@@ -110,6 +112,12 @@ const restore = async (id, apply) => {
   if (!snap) {
     throw new Error("No such snapshot");
   }
+
+  return putBack(snap, apply);
+};
+
+// restore() for a snapshot or a named arrangement
+const putBack = async (snap, apply) => {
   const now = await current();
   const bookNow = new Map(now.books.map((b) => [String(b._id), b]));
   const sectionNow = new Map(now.sections.map((s) => [String(s._id), s]));
@@ -155,4 +163,80 @@ const restore = async (id, apply) => {
   return out;
 };
 
-module.exports = {beforeChange, snapshot, list, restore, KEEP};
+const fail = (status, message) => Object.assign(new Error(message), {status});
+
+const arrangements = () => db.collectionOf("arrangements");
+
+const findArrangement = async (id) => {
+  const doc = typeof id === "string" && /^[0-9a-f]{24}$/i.test(id) ? await (await arrangements()).findOne({_id: new db.ObjectId(id)}) : null;
+  if (!doc) {
+    throw fail(404, "This arrangement does not exist any more");
+  }
+
+  return doc;
+};
+
+const save = async (name) => {
+  const clean = typeof name === "string" ? name.replace(/\s+/g, " ").trim()
+    .slice(0, 60) : "";
+  if (!clean) {
+    throw fail(400, "Give the arrangement a name");
+  }
+  const col = await arrangements();
+  if (await col.findOne({name: clean})) {
+    throw fail(409, "There is already an arrangement with this name");
+  }
+  const layout = await current();
+  if (!layout.books.length && !layout.sections.length) {
+    throw fail(400, "Nothing has a place in the 3D room yet");
+  }
+  await col.insertOne({name: clean, created: new Date(), ...layout});
+};
+
+// load a named arrangement or an automatic snapshot, after storing the current layout: returns what changed and
+// `before`, the id of the automatic snapshot that undoes it
+const loadLayout = async (doc) => {
+  await snapshot("before restore");
+  // (nothing new is stored when the newest snapshot already is the current layout: that one undoes it too)
+  const [before] = await (await db.collectionOf("layouts")).find({}).sort({created: -1})
+    .limit(1)
+    .project({_id: 1})
+    .toArray();
+
+  return {...await putBack(doc, true), before: String(before._id)};
+};
+
+/**
+ * The arrangements dialog of the list page (POST /?mode=arrangements, from this machine only).
+ * @param {object} body {action: "list"} | {action: "save", name} | {action: "load"|"remove", id} | {action: "undo", id: `before`}
+ * @returns {Promise<object>} {items: [{id, name, created, books, sections, changes}], loaded?}
+ */
+const manage = async (body) => {
+  const {action, id, name} = body || {};
+  let loaded;
+  if (action === "save") {
+    await save(name);
+  } else if (action === "load") {
+    loaded = await loadLayout(await findArrangement(id));
+  } else if (action === "undo") {
+    const snap = typeof id === "string" && /^[0-9a-f]{24}$/i.test(id) ? await (await db.collectionOf("layouts")).findOne({_id: new db.ObjectId(id)}) : null;
+    if (!snap) {
+      throw fail(404, "The layout from before is not kept any more");
+    }
+    loaded = await loadLayout(snap);
+  } else if (action === "remove") {
+    await (await arrangements()).deleteOne({_id: (await findArrangement(id))._id});
+  } else if (action !== "list") {
+    throw fail(400, "Unknown action");
+  }
+  const items = [];
+  for (const doc of await (await arrangements()).find({}).sort({created: -1})
+    .toArray()) {
+    const diff = await putBack(doc, false);
+    items.push({id: String(doc._id), name: doc.name, created: doc.created, books: doc.books.length, sections: doc.sections.length, changes: diff.books + diff.sections + diff.recreated});
+  }
+
+  return {items, ...(loaded ? {loaded} : {})};
+};
+
+module.exports = {beforeChange, snapshot, list, restore, manage, KEEP};

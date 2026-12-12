@@ -907,6 +907,246 @@ const importBook = () => {
 };
 
 /**
+ * Invitations to this library through the hub (invitations.js): create, copy the link, delete
+ */
+const _copy = async(text, field) => {
+    try {
+        await navigator.clipboard.writeText(text);
+        _say("Link copied.");
+    } catch (err) {
+        // no access to the clipboard: show the link, selected, to copy by hand
+        field.value = text;
+        field.hidden = false;
+        field.select();
+    }
+};
+
+const openInvitations = () => {
+    const { dialog, body } = _openDialog({ wide: true });
+    const info = _el("p", "Loading…", { class: "dialog__text" });
+    const list = _el("ul", undefined, { class: "invites" });
+    const name = _field("Name of the guest", "", { placeholder: "Ana", maxlength: "24" });
+    const ownBox = _el("input", undefined, { type: "checkbox" });
+    const own = _el("label", undefined, { class: "invites__own" });
+    own.append(ownBox, _el("span", "For one of my own devices (can also write notes and change the room settings)"));
+    const error = _el("p", undefined, { class: "dialog__error", role: "alert" });
+
+    const send = async(payload) => {
+        error.textContent = "";
+        try {
+            show(await _postAdd("invitations", payload));
+
+            return true;
+        } catch (err) {
+            error.textContent = `That did not work: ${err.message}.`;
+
+            return false;
+        }
+    };
+
+    const row = (item) => {
+        const li = _el("li", undefined, { class: "invite" });
+        const kind = item.owner ? "mine" : (item.write ? "can write notes" : "guest");
+        const detail = [kind, `created ${new Date(item.created).toLocaleDateString()}`, item.expired ? "expired" : "", item.kept ? "" : "link not kept"]
+            .filter(Boolean).join(", ");
+        const field = _el("input", undefined, { class: "field__input invite__link", type: "text", readonly: "", "aria-label": `Link of ${item.name}` });
+        field.hidden = true;
+        const actions = _el("span", undefined, { class: "invite__actions" });
+        const ask = () => {
+            actions.replaceChildren(
+                _el("span", "Delete? The link stops working."),
+                _button("Keep", "link", () => { actions.replaceChildren(...buttons); }),
+                _button("Delete", "link invite__delete", () => { send({ action: "remove", id: item.id }); })
+            );
+        };
+        const nameEl = _el("span", item.name || "(no name)", { class: "invite__name" });
+        const detailEl = _el("span", detail, { class: "invite__detail" });
+        // the name is edited in place of the row's text; Escape leaves the edit, not the dialog
+        const edit = () => {
+            const input = _el("input", undefined, { class: "field__input invite__edit", type: "text", maxlength: "24", "aria-label": `New name of ${item.name}` });
+            input.value = item.name;
+            const cancel = () => {
+                input.replaceWith(nameEl);
+                detailEl.hidden = false;
+                actions.replaceChildren(...buttons);
+            };
+            const save = () => {
+                if (!input.value.trim()) {
+                    error.textContent = "Give the invitation a name.";
+
+                    return;
+                }
+                send({ action: "rename", id: item.id, name: input.value });
+            };
+            input.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") {
+                    e.preventDefault();
+                    save();
+                } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    cancel();
+                }
+            });
+            nameEl.replaceWith(input);
+            detailEl.hidden = true;
+            actions.replaceChildren(_button("Cancel", "link", cancel), _button("Save", "link", save));
+            input.focus();
+            input.select();
+        };
+        const buttons = [_button("Edit", "link", edit), _button("Delete", "link invite__delete", ask)];
+        if (item.link && !item.expired) {
+            buttons.unshift(_button("Copy link", "link", () => { _copy(item.link, field); }));
+        }
+        actions.append(...buttons);
+        li.append(nameEl, detailEl, actions, field);
+
+        return li;
+    };
+
+    function show(result) {
+        if (!result.hub) {
+            info.textContent = "This library is not connected to a hub, so invitations have no link yet. Set hubUrl in ~/.library/config.json and open the library again.";
+        } else if (!result.connected) {
+            info.textContent = `Guests cannot reach the library right now: not connected to ${result.hub}.`;
+        } else {
+            info.textContent = `Anyone with a link can see all the books through ${result.hub}, and move them while “Guests can edit” is on.`;
+        }
+        list.replaceChildren(...result.items.map(row));
+    }
+
+    const create = async() => {
+        if (!name.input.value.trim()) {
+            error.textContent = "Give the invitation a name.";
+
+            return;
+        }
+        if (await send({ action: "add", name: name.input.value, own: ownBox.checked })) {
+            name.input.value = "";
+            ownBox.checked = false;
+        }
+    };
+    name.input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            create();
+        }
+    });
+
+    const footer = _el("div", undefined, { class: "dialog__footer" });
+    footer.append(_button("Close", "btn", () => { dialog.close(); }), _button("Create invitation", "btn btn--primary", create));
+    body.append(_el("h2", "Invitations", { class: "dialog__title" }), info, list, name.wrapper, own, error, footer);
+    send({ action: "list" });
+};
+
+/**
+ * Saved arrangements of the 3D room (layouts.js): save where everything is now, and load it again later
+ */
+const openArrangements = () => {
+    const { dialog, body } = _openDialog({ wide: true });
+    const list = _el("ul", undefined, { class: "invites" });
+    const name = _field("Save the current arrangement as", "", { placeholder: "Tidy shelves", maxlength: "60" });
+    const result = _el("p", "", { class: "dialog__text", role: "status" });
+    const undo = _el("span");
+    const error = _el("p", undefined, { class: "dialog__error", role: "alert" });
+    let busy = false;
+
+    const send = async(payload) => {
+        if (busy) {
+            return null;
+        }
+        busy = true;
+        error.textContent = "";
+        try {
+            const answer = await _postAdd("arrangements", payload);
+            show(answer);
+
+            return answer;
+        } catch (err) {
+            error.textContent = `That did not work: ${err.message}.`;
+
+            return null;
+        } finally {
+            busy = false;
+        }
+    };
+
+    const load = async(payload, done) => {
+        result.textContent = "";
+        undo.replaceChildren();
+        const answer = await send(payload);
+        if (!answer) {
+            return;
+        }
+        const { books: moved, sections, recreated, missingBooks, before } = answer.loaded;
+        const gone = missingBooks ? ` Books in it that are no longer in the library: ${missingBooks}.` : "";
+        result.textContent = `${done}: ${moved} ${moved === 1 ? "book" : "books"} and ${sections + recreated} section ${sections + recreated === 1 ? "header" : "headers"} put in place.${gone} Reload any open 3D room to see it. `;
+        if (payload.action === "load") {
+            undo.replaceChildren(_button("Undo", "link", () => { load({ action: "undo", id: before }, "Undone"); }));
+        }
+    };
+
+    const row = (item) => {
+        const li = _el("li", undefined, { class: "invite" });
+        const detail = [
+            `saved ${new Date(item.created).toLocaleDateString()}`,
+            `${item.books} ${item.books === 1 ? "book" : "books"}`,
+            item.changes ? `${item.changes} out of place` : "same as now"
+        ].join(", ");
+        const actions = _el("span", undefined, { class: "invite__actions" });
+        const ask = (question, yes, className, fn) => () => {
+            actions.replaceChildren(
+                _el("span", question),
+                _button("Cancel", "link", () => { actions.replaceChildren(...buttons); }),
+                _button(yes, className, fn)
+            );
+        };
+        const buttons = [
+            _button("Load", "link", ask("Move everything back?", "Load", "link", () => { load({ action: "load", id: item.id }, "Loaded"); })),
+            _button("Delete", "link invite__delete", ask("Delete it?", "Delete", "link invite__delete", () => { send({ action: "remove", id: item.id }); }))
+        ];
+        actions.append(...buttons);
+        li.append(_el("span", item.name, { class: "invite__name" }), _el("span", detail, { class: "invite__detail" }), actions);
+
+        return li;
+    };
+
+    function show(answer) {
+        list.replaceChildren(...(answer.items.length ? answer.items.map(row) : [_el("li", "No saved arrangement yet.", { class: "invite invite__detail" })]));
+    }
+
+    const save = async() => {
+        if (!name.input.value.trim()) {
+            error.textContent = "Give the arrangement a name.";
+
+            return;
+        }
+        if (await send({ action: "save", name: name.input.value })) {
+            name.input.value = "";
+            result.textContent = "";
+            undo.replaceChildren();
+        }
+    };
+    name.input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            save();
+        }
+    });
+
+    const outcome = _el("div");
+    outcome.append(result, undo);
+    const footer = _el("div", undefined, { class: "dialog__footer" });
+    footer.append(_button("Close", "btn", () => { dialog.close(); }), _button("Save arrangement", "btn btn--primary", save));
+    body.append(
+        _el("h2", "Arrangements", { class: "dialog__title" }),
+        _el("p", "Where every book and section header is in the 3D room. Loading one does not add or remove books.", { class: "dialog__text" }),
+        list, outcome, name.wrapper, error, footer
+    );
+    send({ action: "list" });
+};
+
+/**
  * Adding books: the files stay where they are (the server keeps their path and a bookmark)
  */
 const _addUrl = (mode) => `${location.protocol}//${location.host}/?mode=${mode}`;
@@ -1241,7 +1481,9 @@ const _buildPage = () => {
     } else {
         masthead.append(
             _button("Add books", "btn btn--primary masthead__import", addBooks),
-            _button("Import book", "btn", importBook)
+            _button("Import book", "btn", importBook),
+            _button("Invitations", "btn", openInvitations),
+            _button("Arrangements", "btn", openArrangements)
         );
     }
 

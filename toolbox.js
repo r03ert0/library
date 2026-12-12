@@ -14,6 +14,8 @@ import * as Anchor from './anchor_vr.js';
 import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub, saveState, onSaveChange} from './books_vr.js';
 
 const WIDTH = 0.26;
+// shrinks the whole panel (buttons and text together); the layout below is drawn at full size
+const SCALE = 0.75;
 // in the hub there are two more rows: the button that starts the alignment to the real room (align_vr.js), and the
 // "Guests can edit" switch (a switch for the owner, a status line for everybody else)
 const EXTRA_ROW = isHub ? 200 : 0;
@@ -250,7 +252,8 @@ export const init = (group, {undo} = {}) => {
   const tilt = -Math.PI / 2 + 0.6;
   panel.mesh.rotation.x = tilt;
   const up = new Vector3(0, Math.cos(tilt), Math.sin(tilt));
-  panel.mesh.position.set(0, 0.07, 0).addScaledVector(up, HEIGHT / 2);
+  panel.mesh.scale.setScalar(SCALE);
+  panel.mesh.position.set(0, 0.07, 0).addScaledVector(up, SCALE * HEIGHT / 2);
   Selection.onChange(() => panel.render());
   Undo.onChange(() => panel.render());
   // the count changes many times a second while a big move is saved: draw at most every 250 ms

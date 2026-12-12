@@ -17,6 +17,8 @@ const bookmarks = require('./bookmarks.js');
 const addBooks = require('./add_books.js');
 const {identify} = require('./identify.js');
 const lookup = require('./lookup.js');
+const invitations = require("./invitations.js");
+const layouts = require("./layouts.js");
 const identifiers = require('./identifiers.js');
 
 // A hub (HUB=1) holds no books: it never adds any (set by server.js)
@@ -530,6 +532,35 @@ const checkLocalWrite = (req, res) => {
   return true;
 };
 
+// Invitation links are secrets, and arrangements move every book: asked from this machine only, and by a name for this machine (a web page that
+// points its own domain name at 127.0.0.1 is refused)
+const fromThisMachine = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress)
+  && /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(String(req.headers.host || ""));
+
+// POST /?mode=invitations (invitations.js) and /?mode=arrangements (layouts.js)
+const manageOwn = async (req, res, run) => {
+  if (!fromThisMachine(req)) {
+    return fail(res, 403, "This is managed on the computer that holds the library");
+  }
+  let body;
+  try {
+    body = await readJSONBody(req);
+  } catch(err) {
+    return fail(res, err.status || 400, err.status ? err.message : "Invalid JSON body");
+  }
+  try {
+    res.setHeader("Cache-Control", "no-store");
+
+    return sendJSON(res, 200, {ok: true, ...await run(body)});
+  } catch(err) {
+    if (!err.status) {
+      throw err;
+    }
+
+    return sendJSON(res, err.status, {ok: false, error: err.message});
+  }
+};
+
 // POST /?mode=pick: the native file chooser, then add what was chosen
 const pickBooks = async (req, res) => {
   if (!bookmarks.canPick()) {
@@ -639,6 +670,14 @@ const methodPost = async (req, res, next) => {
     }
 
     return params.mode === "pick" ? pickBooks(req, res) : addBookPaths(req, res);
+  }
+
+  if (params.mode === "invitations" || params.mode === "arrangements") {
+    if (!checkLocalWrite(req, res)) {
+      return;
+    }
+
+    return manageOwn(req, res, params.mode === "invitations" ? invitations.run : layouts.manage);
   }
 
   if (params.mode === "identify" || params.mode === "lookup") {

@@ -97,3 +97,24 @@ test("beforeChange takes one snapshot for a burst of changes", async () => {
   }
   assert.strictEqual((await layouts.list()).length - n0, 1);
 });
+
+test("named arrangements: save, see what moved, load, undo, delete", async () => {
+  await (await db.collectionOf("arrangements")).deleteMany({});
+  await books.updateOne({title: "A"}, {$set: {position: [1, 2, 3], rotation: [0, 0, 0, "XYZ"]}});
+  let r = await layouts.manage({action: "save", name: "  Tidy   shelves "});
+  assert.deepStrictEqual(r.items.map((i) => [i.name, i.changes]), [["Tidy shelves", 0]]);
+  const [{id}] = r.items;
+  await assert.rejects(layouts.manage({action: "save", name: "Tidy shelves"}), /already/);
+  await assert.rejects(layouts.manage({action: "save", name: " "}), /name/);
+
+  await books.updateOne({title: "A"}, {$set: {position: [4, 4, 4]}});
+  assert.strictEqual((await layouts.manage({action: "list"})).items[0].changes, 1);
+  r = await layouts.manage({action: "load", id});
+  assert.strictEqual(r.loaded.books, 1);
+  assert.deepStrictEqual((await books.findOne({title: "A"})).position, [1, 2, 3]);
+  await layouts.manage({action: "undo", id: r.loaded.before});
+  assert.deepStrictEqual((await books.findOne({title: "A"})).position, [4, 4, 4]);
+
+  assert.strictEqual((await layouts.manage({action: "remove", id})).items.length, 0);
+  await assert.rejects(layouts.manage({action: "load", id}), /does not exist/);
+});

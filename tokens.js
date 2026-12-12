@@ -8,7 +8,8 @@
 // `owner` (boolean, default false, only meaningful with `write`) lets the token change the host settings (op `settings`).
 // Host setting `guestWrite` (collection `settings`, document {_id: "room", guestWrite}; default true): while on, every valid
 // token may do the room-change ops `move` and `section` (scope still applies); bookmark and note still need `write`.
-// The token (`lib1_` + 32 URL-safe random chars) is returned once by `create` and never stored.
+// The token (`lib1_` + 32 URL-safe random chars) is returned by `create`; only its hash is stored, except for the invitations
+// made in the list page (`keep: true`), whose token stays in this database so that the link can be copied again.
 // scope: {all: true} | {books: [<_id string>...]} | {tags: [<tag>...]}
 // Books have no tags in the current data model (book_info.js and list.js never write any):
 // `tags` scopes match against an optional array field `tags` of the book document.
@@ -114,10 +115,10 @@ const publicRecord = (r) => ({
 
 /**
  * Create a token. `expires` is a Date, an ISO string, a timestamp in ms or null (never).
- * @param {object} args {label, scope, expires, write (true: may set bookmarks and notes; default false), owner (true: may change the host settings; implies write), private (true: not shown to the others in the 3D room; default false)}
+ * @param {object} args {label, scope, expires, keep (true: store the token itself; default false), write (true: may set bookmarks and notes; default false), owner (true: may change the host settings; implies write), private (true: not shown to the others in the 3D room; default false)}
  * @returns {object} {token, record}: the token is not recoverable afterwards
  */
-const create = async ({label, scope, expires = null, write = false, owner = false, private: isPrivate = false} = {}) => {
+const create = async ({label, scope, expires = null, write = false, owner = false, private: isPrivate = false, keep = false} = {}) => {
   const clean = cleanScope(scope);
   let exp = null;
   if (expires !== null && expires !== undefined) {
@@ -127,7 +128,7 @@ const create = async ({label, scope, expires = null, write = false, owner = fals
     }
   }
   const token = newToken();
-  const doc = {hash: sha256(token), label: String(label || ""), scope: clean, write: write === true || owner === true, owner: owner === true, private: isPrivate === true, created: new Date(), expires: exp, revoked: false};
+  const doc = {hash: sha256(token), label: String(label || ""), scope: clean, write: write === true || owner === true, owner: owner === true, private: isPrivate === true, created: new Date(), expires: exp, revoked: false, ...(keep === true ? {token} : {})};
   const {insertedId} = await (await col()).insertOne(doc);
 
   return {token, record: publicRecord({...doc, _id: insertedId})};
@@ -185,6 +186,41 @@ const setFlags = async (idOrLabel, {write, owner} = {}) => {
   await c.updateOne({_id: rec._id}, {$set: {write: w, owner: o}});
 
   return publicRecord({...rec, write: w, owner: o});
+};
+
+/**
+ * The invitations that still work or have expired (not the revoked ones), WITH the kept token. For the list page of
+ * this machine only: never send this to a visitor.
+ * @returns {Promise<object[]>} Public records, each with `token` (null when it was not kept)
+ */
+const invitations = async () => (await (await col()).find({revoked: {$ne: true}}).sort({created: 1}).toArray())
+  .map((r) => ({...publicRecord(r), token: typeof r.token === "string" ? r.token : null}));
+
+/**
+ * Change the name of one token (the link stays the same).
+ * @param {string} id _id (24 hex characters)
+ * @param {string} label The new name
+ * @returns {Promise<boolean>} Whether there was one
+ */
+const rename = async (id, label) => {
+  if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
+    return false;
+  }
+
+  return (await (await col()).updateOne({_id: new db.ObjectId(id)}, {$set: {label}})).matchedCount === 1;
+};
+
+/**
+ * Delete one token: it stops working at once.
+ * @param {string} id _id (24 hex characters)
+ * @returns {Promise<boolean>} Whether there was one
+ */
+const remove = async (id) => {
+  if (typeof id !== "string" || !/^[0-9a-f]{24}$/i.test(id)) {
+    return false;
+  }
+
+  return (await (await col()).deleteOne({_id: new db.ObjectId(id)})).deletedCount === 1;
 };
 
 const denied = (status, reason) => ({ok: false, status, reason});
@@ -340,4 +376,4 @@ const filterSection = (section) => {
   return {id: String(section.id || section._id), title: section.title.slice(0, 80), position: section.position.slice(), rotation: section.rotation.slice()};
 };
 
-module.exports = {cleanLabel, getGuestWrite, setGuestWrite, setFlags, create, list, revoke, authorize, filterBook, scopeFilterQuery, filterSection, ALLOWED_OPS};
+module.exports = {invitations, rename, remove, cleanLabel, getGuestWrite, setGuestWrite, setFlags, create, list, revoke, authorize, filterBook, scopeFilterQuery, filterSection, ALLOWED_OPS};
