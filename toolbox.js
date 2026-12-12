@@ -15,7 +15,7 @@ import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite,
 
 const WIDTH = 0.26;
 // shrinks the whole panel (buttons and text together); the layout below is drawn at full size
-const SCALE = 0.75;
+const SCALE = 0.55;
 // in the hub there are two more rows: the button that starts the alignment to the real room (align_vr.js), and the
 // "Guests can edit" switch (a switch for the owner, a status line for everybody else)
 const EXTRA_ROW = isHub ? 200 : 0;
