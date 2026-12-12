@@ -5,7 +5,6 @@ let scene;
 let renderer;
 
 const allPlaneOrigins = [];
-export let reticle;
 
 const planeMaterials = [];
 let lineMaterials = [];
@@ -198,11 +197,4 @@ export const configure = (aTHREE, aScene, aRendered) => {
     planeMaterials.push(createPlaneMaterial({color: 0xffff00}));
     planeMaterials.push(createPlaneMaterial({color: 0x00ffff}));
     planeMaterials.push(createPlaneMaterial({color: 0xff00ff}));
-
-    reticle = new THREE.Mesh(
-        new THREE.RingGeometry(0.15, 0.2, 32).rotateX(-Math.PI / 2),
-        new THREE.MeshBasicMaterial()
-    );
-    reticle.matrixAutoUpdate = false;
-    reticle.visible = false;
 };

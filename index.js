@@ -304,7 +304,6 @@ const loop = (timestamp, frame) => {
     Anchor.update(frame);
     planes.processAnchors(timestamp, frame);
     planes.processPlanes(timestamp, frame);
-    planes.reticle.visible = true;
   }
 
   if (Books.isHub) {
@@ -429,7 +428,6 @@ const initThree = async () => {
   // Room planes: their poses are in the session's coordinates, which are the rig's local coordinates,
   // so they go in the rig (in the scene they were off as soon as the rig was moved, turned or anchored)
   planes.configure(THREE, cameraRig, renderer);
-  cameraRig.add(planes.reticle);
 
   /**
    * add controllers
