@@ -224,42 +224,80 @@ const handleLeftHandSelectStart = () => {};
 
 const handleLeftHandSelectEnd = () => {};
 
-const setRightHand = (controller) => {
-  rightHand = controller;
-
-  // right hand laser
-  const geometry = new THREE.BufferGeometry().setFromPoints( [new THREE.Vector3( 0, 0, 0 ), new THREE.Vector3( 0, 0, -1 )] );
-  const line = new THREE.Line( geometry );
-  line.name = 'line';
-  line.userData.maxRayLength = 5;
-  controller.add(line.clone());
-
-  // actions
-  rightHand.addEventListener( 'selectstart', handleRightHandSelectStart);
-  rightHand.addEventListener( 'selectend', handleRightHandSelectEnd);
-  rightHand.addEventListener( 'squeezestart', handleRightHandSqueezeStart);
-  rightHand.addEventListener( 'squeezeend', handleRightHandSqueezeEnd);
+const RIGHT_EVENTS = {
+  selectstart: handleRightHandSelectStart,
+  selectend: handleRightHandSelectEnd,
+  squeezestart: handleRightHandSqueezeStart,
+  squeezeend: handleRightHandSqueezeEnd
 };
 
-const setLeftHand = async (controller, controllerGrip) => {
-  leftHand = controller;
-  Toolbox.attach(controllerGrip);
-
-  leftHand.addEventListener( 'selectstart', handleLeftHandSelectStart);
-  leftHand.addEventListener( 'selectend', handleLeftHandSelectEnd);
-};
-
-const addControllerProps = (data, controller, controllerGrip) => {
-  const {handedness} = data;
-
-  switch (handedness) {
-  case 'right':
-    setRightHand(controller);
-    break;
-  case 'left':
-    setLeftHand(controller, controllerGrip);
-    break;
+// the laser (a child of the right controller), created once per controller
+const ensureLaser = (controller) => {
+  let line = controller.getObjectByName('line');
+  if (!line) {
+    const geometry = new THREE.BufferGeometry().setFromPoints( [new THREE.Vector3( 0, 0, 0 ), new THREE.Vector3( 0, 0, -1 )] );
+    line = new THREE.Line( geometry );
+    line.name = 'line';
+    line.userData.maxRayLength = 5;
+    controller.add(line);
   }
+
+  return line;
+};
+
+const setRightHand = (controller) => {
+  if (rightHand === controller) {
+    return;
+  }
+  if (rightHand) {
+    for (const [type, fn] of Object.entries(RIGHT_EVENTS)) { rightHand.removeEventListener(type, fn); }
+    const old = rightHand.getObjectByName('line');
+    if (old) { old.visible = false; }
+  }
+  rightHand = controller;
+  if (rightHand) {
+    ensureLaser(rightHand).visible = true;
+    for (const [type, fn] of Object.entries(RIGHT_EVENTS)) { rightHand.addEventListener(type, fn); }
+  }
+};
+
+const setLeftHand = (controller, controllerGrip) => {
+  if (leftHand === controller) {
+    return;
+  }
+  leftHand = controller;
+  if (controllerGrip) {
+    Toolbox.attach(controllerGrip);
+  }
+};
+
+// In three r132 the controller i always follows session.inputSources[i], but 'connected' fires only
+// for sources that were added. When a Quest controller sleeps or wakes, or hands and controllers
+// switch, the order of the sources changes and a slot silently changes hand: the laser stayed on a
+// hidden controller and the toolbox on the wrong grip. So the roles are taken from the sources
+// every frame, never from the events.
+const updateHands = () => {
+  const session = renderer.xr.getSession();
+  if (!session || Move.moving === true) {
+    return;
+  }
+  const slots = [[controller1, controllerGrip1], [controller2, controllerGrip2]];
+  const {inputSources} = session;
+  let right = null;
+  let left = null;
+  let other = null;
+  slots.forEach((slot, i) => {
+    const source = inputSources[i];
+    if (!source) { return; }
+    if (source.handedness === "right") { right = slot; }
+    else if (source.handedness === "left") { left = slot; }
+    else { other = other || slot; }
+  });
+  // a single pointer with no hand (gaze, transient) still works as the right hand
+  right = right || (left ? null : other);
+  // no right hand (asleep): no laser, and none left on the slot that now follows the left hand
+  setRightHand(right ? right[0] : null);
+  if (left) { setLeftHand(left[0], left[1]); }
 };
 
 const onWindowResize = () => {
@@ -285,7 +323,12 @@ const updateTractor = () => {
 
 let lastLoopError = -Infinity;
 const loop = (timestamp, frame) => {
-  if (rightHand && leftHand) {
+  try {
+    updateHands();
+  } catch(err) {
+    console.error("Hands error:", err);
+  }
+  if (rightHand) {
     // an error in the interaction code must not stop the frame from being drawn
     try {
       if(Move.moving === false) {
@@ -332,9 +375,8 @@ const initAlign = async () => {
     return !onPanel && Align.capture();
   });
   updateFunctions.push(() => { Align.update(); });
-  renderer.xr.addEventListener('sessionstart', () => {
-    setTimeout(() => { Align.open(); }, 1200);
-  });
+  // the panel does not open by itself: in a mapped room the anchor puts the library in place, and in an
+  // unmapped one the user opens it with the toolbox's "Align to the room" button (it appears in front of them)
 };
 
 /* eslint-disable max-statements */
@@ -549,14 +591,6 @@ const initThree = async () => {
 
 const main = async () => {
   await initThree();
-
-  controller1.addEventListener( 'connected', (event) => {
-    addControllerProps(event.data, controller1, controllerGrip1);
-  });
-
-  controller2.addEventListener( 'connected', (event) => {
-    addControllerProps(event.data, controller2, controllerGrip2);
-  });
 };
 
 main();
