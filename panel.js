@@ -64,13 +64,15 @@ const drawButton = (g, {x, y, w, h}, {label, active, hover, disabled, danger, si
 /**
  * Make a panel
  * @param {object} spec name, width and height in meters, draw(g, panel) that lays out and calls panel.button()
- * @returns {object} The panel: {mesh, render, button, at, hover}
+ * @returns {object} The panel: {mesh, render, button, at, hover, size, setSize}.
+ * size is {w, h} in canvas pixels; it changes with setSize()
  */
 export const makePanel = ({name, width, height, draw}) => {
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(width * PIXELS_PER_METER);
   canvas.height = Math.round(height * PIXELS_PER_METER);
   const g = canvas.getContext("2d");
+  const size = {w: canvas.width, h: canvas.height};
   const texture = new CanvasTexture(canvas);
   texture.generateMipmaps = false;
   texture.minFilter = LinearFilter;
@@ -81,10 +83,10 @@ export const makePanel = ({name, width, height, draw}) => {
   mesh.name = name;
 
   const panel = {
-    mesh, canvas, g, width, height, buttons: [], hover: null,
+    mesh, canvas, g, width, height, size, buttons: [], hover: null,
     render() {
       panel.buttons = [];
-      g.clearRect(0, 0, canvas.width, canvas.height);
+      g.clearRect(0, 0, size.w, size.h);
       draw(g, panel);
       texture.needsUpdate = true;
     },
@@ -93,9 +95,20 @@ export const makePanel = ({name, width, height, draw}) => {
       drawButton(g, rect, {...opts, hover: panel.hover === opts.id});
       panel.buttons.push({rect, ...opts});
     },
+    // a new width and height in meters: what is drawn keeps its size, there is just more or less room
+    setSize(w, h) {
+      panel.width = w;
+      panel.height = h;
+      mesh.geometry.dispose();
+      mesh.geometry = new PlaneBufferGeometry(w, h);
+      size.w = canvas.width = Math.round(w * PIXELS_PER_METER);
+      size.h = canvas.height = Math.round(h * PIXELS_PER_METER);
+      texture.dispose(); // the texture on the graphics card has the old size
+      panel.render();
+    },
     at(uv) {
-      const x = uv.x * canvas.width;
-      const y = (1 - uv.y) * canvas.height;
+      const x = uv.x * size.w;
+      const y = (1 - uv.y) * size.h;
 
       return panel.buttons.find(({rect}) => x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h);
     }
@@ -109,7 +122,7 @@ export const makePanel = ({name, width, height, draw}) => {
 
 // The plate every panel starts with
 export const drawPlate = (g, panel) => {
-  roundedRect(g, 4, 4, panel.canvas.width - 8, panel.canvas.height - 8, 36);
+  roundedRect(g, 4, 4, panel.size.w - 8, panel.size.h - 8, 36);
   g.fillStyle = THEME.plate;
   g.fill();
   g.lineWidth = 6;
@@ -142,7 +155,7 @@ export const getIntersection = (controller) => {
 export const intersectionStart = (hit) => {
   const panel = hit.object.userData.panel;
   const button = panel.at(hit.uv);
-  const point = {x: hit.uv.x * panel.canvas.width, y: (1 - hit.uv.y) * panel.canvas.height};
+  const point = {x: hit.uv.x * panel.size.w, y: (1 - hit.uv.y) * panel.size.h};
   if (current && current.panel !== panel) {
     setHover(current.panel, null);
   }

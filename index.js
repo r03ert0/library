@@ -55,7 +55,8 @@ const indexOfMinimumIntersectionDistance = (intersections) => {
 let prevIndexMin = -1;
 const handleIntersections = () => {
   // while a book is being moved, keep it selected whatever the ray crosses
-  if (Move.moving === true) {
+  // (nor anything else while the corner of the preview window is dragged)
+  if (Move.moving === true || Preview.isResizing()) {
     return;
   }
 
@@ -106,6 +107,8 @@ const handleUpdates = () => {
 
 // right hand trigger start
 const handleRightHandSelectStart = (e) => {
+  // a release that never came: this press ends the resize
+  if (Preview.endResize()) { return; }
   if (e.timeStamp - debounce < 100) { return; }
   debounce = e.timeStamp;
 
@@ -118,6 +121,8 @@ const handleRightHandSelectStart = (e) => {
 
 // right hand trigger end
 const handleRightHandSelectEnd = (e) => {
+  // not debounced: a short press must let go of the corner too
+  if (Preview.endResize()) { return; }
   if (e.timeStamp - debounce < 100) { return; }
   debounce = e.timeStamp;
 
@@ -154,7 +159,7 @@ const saveMoved = (obj) => {
 };
 
 const handleRightHandSqueezeStart = () => {
-  if (Move.moving === true) {
+  if (Move.moving === true || Preview.isResizing()) {
     return;
   }
 
@@ -250,6 +255,7 @@ const setRightHand = (controller) => {
     return;
   }
   if (rightHand) {
+    Preview.endResize();
     for (const [type, fn] of Object.entries(RIGHT_EVENTS)) { rightHand.removeEventListener(type, fn); }
     const old = rightHand.getObjectByName('line');
     if (old) { old.visible = false; }
@@ -448,7 +454,7 @@ const initThree = async () => {
   // Teleport
   Teleport.init(scene, renderer, cameraRig);
   // (on the preview window the same stick turns pages)
-  Teleport.setHoldingBook(() => Move.moving === true || Preview.isPointed());
+  Teleport.setHoldingBook(() => Move.moving === true || Preview.isPointed() || Preview.isResizing());
 
   // leaving the room while moves are still being saved: say so on the page, and again when it is done
   renderer.xr.addEventListener('sessionend', () => {
@@ -527,7 +533,7 @@ const initThree = async () => {
     () => { Teleport.update(rightHand, floor); },
     () => { Books.update(); },
     () => { Toolbox.update(); },
-    () => { if (Move.moving === false) { Preview.update(); } },
+    () => { if (Move.moving === false) { Preview.update(rightHand); } },
     () => { updateTractor(); }
   );
 
