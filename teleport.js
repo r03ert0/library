@@ -46,7 +46,8 @@ export const jump = () => {
 };
 
 // Snap turn with either thumbstick: push sideways to turn 45 degrees (once per push, and again
-// every 0.35 s while it is held). Pull back to turn around 180 degrees, unless a book is being moved.
+// every 0.35 s while it is held). Pull the right one back to turn around 180 degrees, unless a book is
+// being moved.
 const turnState = {left: {ready: true, last: 0}, right: {ready: true, last: 0}};
 const TURN_REPEAT_MS = 350;
 
@@ -63,6 +64,21 @@ const turnBy = (angle) => {
   const after = rig.localToWorld(headLocal.clone());
   rig.position.x += headNow.x - after.x;
   rig.position.z += headNow.z - after.z;
+};
+
+// Height: the left thumbstick goes up (forward) and down (back), faster the further it is pushed, also
+// while books are carried (to stack them high). Teleporting, or button A / X, goes back to the floor.
+const LIFT_SPEED = 1; // metres per second, stick fully pushed
+const LIFT_DEADZONE = 0.2;
+const MAX_HEIGHT = 4; // metres above the floor
+const MAX_FRAME_S = 0.05; // a stalled frame does not make a jump
+let lastFrame = 0;
+
+const lift = (y, seconds) => {
+  const push = (Math.abs(y) - LIFT_DEADZONE) / (1 - LIFT_DEADZONE);
+  const rig = Teleport.cameraRig;
+  const height = rig.position.y - Math.sign(y) * push * LIFT_SPEED * seconds;
+  rig.position.y = Math.min(MAX_HEIGHT, Math.max(0, height));
 };
 
 /*
@@ -143,12 +159,13 @@ const syncUpdate = (session) => {
     const down = Boolean(source.gamepad.buttons[SYNC_BUTTON] && source.gamepad.buttons[SYNC_BUTTON].pressed);
     if (down && !pressed[source.handedness]) {
       resetSync();
+      Teleport.cameraRig.position.y = 0;
     }
     pressed[source.handedness] = down;
   }
   if (syncHint) {
     attachSyncHint();
-    syncHint.visible = isOutOfSync();
+    syncHint.visible = isOutOfSync() || Teleport.cameraRig.position.y > 0.05;
     const pulse = 0.032 + 0.008 * Math.sin(performance.now() / 160);
     syncHint.scale.set(pulse, pulse, 1);
   }
@@ -161,6 +178,8 @@ const turnUpdate = () => {
   }
   const now = performance.now();
   syncUpdate(session);
+  const seconds = Math.min((now - lastFrame) / 1000, MAX_FRAME_S);
+  lastFrame = now;
 
   for (const source of session.inputSources) {
     if (!source || !source.handedness || !source.gamepad || !turnState[source.handedness]) {
@@ -172,6 +191,12 @@ const turnUpdate = () => {
     const x = axes[2] || 0;
     const y = axes[3] || 0;
 
+    if (source.handedness === "left" && Math.abs(y) > LIFT_DEADZONE && Math.abs(y) >= Math.abs(x)) {
+      lift(y, seconds);
+      state.ready = true;
+      continue;
+    }
+
     if (Math.abs(x) < 0.4 && y < 0.7) {
       state.ready = true;
       continue;
@@ -182,7 +207,7 @@ const turnUpdate = () => {
 
     if (Math.abs(x) >= 0.4 && Math.abs(x) > Math.abs(y)) {
       turnBy(-Math.sign(x) * Math.PI / 4);
-    } else if (y >= 0.7 && !Teleport.holdingBook()) {
+    } else if (source.handedness === "right" && y >= 0.7 && !Teleport.holdingBook()) {
       turnBy(Math.PI);
     } else {
       continue;
