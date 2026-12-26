@@ -1135,6 +1135,14 @@ const createHub = (options = {}) => {
   const middleware = (req, res, next) => {
     const url = new URL(req.url || "/", "http://hub");
     const api = API_RE.exec(url.pathname);
+    // the hub holds no books, so the room at its root would be empty (a blank page): show the libraries instead
+    // (only the pages: the requests with a query string go on to library.js)
+    if ((url.pathname === "/" || url.pathname === "/index.html") && !url.search && (req.method === "GET" || req.method === "HEAD")) {
+      res.writeHead(302, {Location: "/hosts"});
+      res.end();
+
+      return;
+    }
     if (!api && url.pathname === "/hosts") {
       req.url = "/hosts.html" + url.search;
       delete req._parsedUrl;

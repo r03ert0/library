@@ -162,10 +162,19 @@ test("session cookie: set from the Bearer token, scoped to the host, then accept
   assert.match(String((await post({}, "DELETE")).headers["set-cookie"]), /Max-Age=0/);
 });
 
+test("the root of the hub redirects to the directory page", async () => {
+  for (const url of ["/", "/index.html"]) {
+    const res = await hubGet(url);
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.location, "/hosts");
+  }
+});
+
 test("/hosts serves the directory page", async () => {
   const res = await hubGet("/hosts");
   assert.strictEqual(res.status, 200);
   assert.match(String(res.body), /<html/i);
+  assert.strictEqual((await hubGet("/node_modules/qrcode-generator/dist/qrcode.js")).status, 200);
 });
 
 test("book and info", async () => {

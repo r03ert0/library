@@ -164,36 +164,86 @@ const Hosts = (() => {
         const waiting = [];
         let socket = null;
         let started = false;
+        // A connection lost without a word (wifi gone, headset asleep) leaves a socket that looks open and never closes: the
+        // hub answers every ping, so a socket that stays silent is given up and another one is opened.
+        const PING_MS = 10000;
+        const SILENT_MS = 25000;
+        const CONNECT_MS = 10000;
+        const MAX_DELAY_MS = 10000;
         let delay = 1000;
+        let retry = null; // the timer of the next attempt, null while one is under way or the socket is up
         const listeners = new Set();
         const state = (up) => listeners.forEach((fn) => fn(up));
 
+        const again = () => {
+            retry = setTimeout(open, delay);
+            delay = Math.min(delay * 2, MAX_DELAY_MS);
+        };
+
         const open = async () => {
+            retry = null;
             await ready;
             const scheme = location.protocol === "https:" ? "wss:" : "ws:";
             let ws;
             try {
                 ws = new WebSocket(`${scheme}//${location.host}${base}/_events`);
             } catch (err) {
-                setTimeout(open, delay);
-                delay = Math.min(delay * 2, 30000);
+                again();
 
                 return;
             }
             let timer = null;
+            let connecting = null;
+            let heard = Date.now();
+            let dead = false;
+            // once per socket: on its close event, or without waiting for it (it can take minutes on a dead link)
+            const drop = () => {
+                if (dead) {
+                    return;
+                }
+                dead = true;
+                clearTimeout(connecting);
+                clearInterval(timer);
+                try {
+                    ws.close();
+                } catch (err) {
+                    // already closed
+                }
+                if (socket === ws) {
+                    socket = null;
+                    state(false);
+                }
+                waiting.splice(0).forEach((w) => w(0));
+                again();
+            };
+            connecting = setTimeout(drop, CONNECT_MS);
             ws.addEventListener("open", () => {
+                if (dead) {
+                    return;
+                }
+                clearTimeout(connecting);
                 socket = ws;
                 delay = 1000;
+                heard = Date.now();
                 state(true);
                 timer = setInterval(() => {
+                    if (Date.now() - heard > SILENT_MS) {
+                        drop();
+
+                        return;
+                    }
                     try {
                         ws.send(JSON.stringify({ t: "ping" }));
                     } catch (err) {
                         // closing
                     }
-                }, 25000);
+                }, PING_MS);
             });
             ws.addEventListener("message", (e) => {
+                if (dead) {
+                    return;
+                }
+                heard = Date.now();
                 let msg;
                 try {
                     msg = JSON.parse(e.data);
@@ -225,17 +275,19 @@ const Hosts = (() => {
                     }
                 }
             });
-            ws.addEventListener("close", () => {
-                clearInterval(timer);
-                if (socket === ws) {
-                    socket = null;
-                    state(false);
-                }
-                waiting.splice(0).forEach((w) => w(0));
-                setTimeout(open, delay);
-                delay = Math.min(delay * 2, 30000);
-            });
+            ws.addEventListener("close", drop);
         };
+
+        // the page is back in front, or the network is: do not wait for the next attempt
+        const wake = () => {
+            if (retry !== null && document.visibilityState !== "hidden") {
+                clearTimeout(retry);
+                delay = 1000;
+                open();
+            }
+        };
+        window.addEventListener("online", wake);
+        document.addEventListener("visibilitychange", wake);
 
         return {
             connect: () => {

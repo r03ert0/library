@@ -27,6 +27,35 @@ const parseInvitation = (text) => {
     return m ? { hostId: m[1], token } : null;
 };
 
+// A QR code to scan with the headset, so that nothing has to be typed there. The address carries
+// the access code after the # sign, so it is shown only on demand and never written out.
+const showQR = (host) => {
+    const token = Hosts.token(host.hostId);
+    const url = `${location.origin}/h/${encodeURIComponent(host.hostId)}/index.html${token ? `#t=${encodeURIComponent(token)}` : ""}`;
+    const qr = qrcode(0, "L"); // the smallest version that holds it
+    qr.addData(url);
+    qr.make();
+
+    const dialog = _h("dialog", undefined, { class: "dialog", "aria-label": "Open in a headset" });
+    const body = _h("div", undefined, { class: "dialog__body" });
+    const footer = _h("div", undefined, { class: "dialog__footer" });
+    const close = _h("button", "Close", { type: "button", class: "btn" });
+    body.append(
+        _h("h2", "Open in a headset", { class: "dialog__title" }),
+        _h("p", "Scan this with the QR reader of your headset. The code gives the same access as your link: show it to nobody else.", { class: "dialog__text" }),
+        _h("img", undefined, { class: "qr", alt: "QR code of the link to this library", src: qr.createDataURL(8, 32) })
+    );
+    footer.appendChild(close);
+    dialog.append(body, footer);
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.appendChild(dialog);
+    dialog.showModal();
+};
+
+// true on a device that can enter the room itself, which needs no QR code
+let immersive = false;
+
 const renderHosts = (listEl) => {
     const hosts = Hosts.known();
     listEl.replaceChildren();
@@ -46,6 +75,11 @@ const renderHosts = (listEl) => {
         const actions = _h("div", undefined, { class: "host__actions" });
         actions.appendChild(_h("a", "Open", { class: "btn btn--primary", href: `/h/${encodeURIComponent(host.hostId)}/list.html` }));
         actions.appendChild(_h("a", "Open in 3D room", { class: "btn", href: `/h/${encodeURIComponent(host.hostId)}/index.html` }));
+        if (!immersive) {
+            const headset = _h("button", "Open in headset", { type: "button", class: "btn" });
+            headset.addEventListener("click", () => showQR(host));
+            actions.appendChild(headset);
+        }
         const forget = _h("button", "Forget", { type: "button", class: "link link--danger" });
         forget.addEventListener("click", () => {
             Hosts.forget(host.hostId);
@@ -62,6 +96,9 @@ const buildHostsPage = () => {
     const page = _h("main", undefined, { class: "page" });
     const masthead = _h("header", undefined, { class: "masthead" });
     masthead.appendChild(_h("h1", "Libraries", { class: "masthead__name" }));
+
+    // placeholder text
+    const about = _h("p", "Library turns a collection of PDF books into a room you can walk through, in your browser or in a VR headset. Each library is private: ask its owner for an invitation link.", { class: "notice__text" });
 
     const listEl = _h("div");
     const message = _h("p", "", { class: "notice__text", role: "status" });
@@ -92,13 +129,15 @@ const buildHostsPage = () => {
     const form = _h("div", undefined, { class: "hostform" });
     form.append(input, add);
 
-    // TODO(phase 4): list the hosts that publish themselves (`listed`) once the hub has an
-    // endpoint for it. None exists yet, so only the libraries whose code is stored in this browser appear.
-    const future = _h("p", "Libraries that list themselves publicly will appear here later.", { class: "notice__text" });
-
-    page.append(masthead, listEl, form, message, future);
+    page.append(masthead, about, listEl, form, message);
     document.body.appendChild(page);
     renderHosts(listEl);
+    if (navigator.xr) {
+        navigator.xr.isSessionSupported("immersive-ar").then((yes) => {
+            immersive = yes;
+            renderHosts(listEl);
+        }).catch(() => null);
+    }
 };
 
 buildHostsPage();

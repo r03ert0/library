@@ -332,6 +332,10 @@ const filterBook = async (book) => {
     out.color = book.color;
   }
   out.hasCover = Boolean(book && book.cover);
+  // changes when the cover does: the room keeps the covers on the device
+  if (book && book.cover && book.cover.fetched) {
+    out.coverV = book.cover.fetched;
+  }
   // the file type, taken from the extension of the path or url, which are the ones library.js serves by
   const source = String((book && (book.path || book.url)) || "").split(/[?#]/)[0];
   const ext = (/\.(pdf|djvu|epub)$/i.exec(source) || [])[1];

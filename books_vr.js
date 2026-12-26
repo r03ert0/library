@@ -20,10 +20,11 @@ rightHandSelectStartFunctions
 import {
   CanvasTexture, DoubleSide, Group, Matrix4, Mesh,
   MeshBasicMaterial, PlaneBufferGeometry,
-  Raycaster, BoxBufferGeometry, Vector3, TextureLoader, LinearFilter, BackSide, Quaternion, Euler
+  Raycaster, BoxBufferGeometry, Vector3, TextureLoader, Texture, ImageLoader, LinearFilter, BackSide, Quaternion, Euler
 } from './node_modules/three/build/three.module.js';
 
 const loader = new TextureLoader();
+const imageLoader = new ImageLoader();
 // loader.crossOrigin = '';
 console.log(loader.crossOrigin);
 
@@ -147,7 +148,26 @@ export const sectionCall = (op, input = {}) => new Promise((resolve, reject) => 
   wsCall(callbackId, `section ${callbackId} ${op} ${JSON.stringify(input)}`, resolve, reject);
 });
 
+// Whether the server answers (the hub in hub mode): the toolbox shows it
+let localUp = false;
+let heard = 0; // when the local server last said something
+const connectionListeners = new Set();
+export const connected = () => (isHub ? Boolean(Hosts.events.connected) : localUp);
+export const onConnectionChange = (fn) => {
+  connectionListeners.add(fn);
+
+  return () => connectionListeners.delete(fn);
+};
+const connectionChanged = () => connectionListeners.forEach((fn) => fn(connected()));
+
+// the server's answer to "greet", which is what we ping it with
+const GREETING = "Greetings for the day";
+
 const websocketMessage = (msg) => {
+  heard = Date.now();
+  if(msg.data === GREETING) {
+    return;
+  }
   console.log({msg});
   if(msg.data === "connected" || msg.data === "reload") {
     return;
@@ -257,6 +277,52 @@ const _bookCoverCanvas = (text, backgroundColor) => {
   return new CanvasTexture(txtcanvas);
 };
 
+// The covers are kept on the device (Cache storage, some tens of MB), so that only new or changed ones are downloaded at
+// startup. `version` changes with the cover (cover.fetched). Without it, or without Cache storage (plain http on the local
+// network), the cover is loaded as any image.
+const COVER_CACHE = "covers-v1";
+const keptCover = async (id, url, version) => {
+  const cache = await window.caches.open(COVER_CACHE);
+  const name = `${location.origin}/kept-cover/${id}`;
+  const kept = await cache.match(`${name}?v=${version}`);
+  if (kept) {
+    return kept.blob();
+  }
+  // no-store: the browser's own cache may still hold the previous cover
+  const res = await fetch(url, {cache: "no-store"});
+  if (!res.ok || !String(res.headers.get("content-type")).startsWith("image/")) {
+    throw new Error(`No cover (${res.status})`);
+  }
+  const blob = await res.clone().blob();
+  // a full or broken store must not lose the cover we just got
+  await cache.delete(name, {ignoreSearch: true})
+    .then(() => cache.put(`${name}?v=${version}`, res))
+    .catch((err) => console.warn("Could not keep the cover:", err.message));
+
+  return blob;
+};
+
+const coverTexture = (id, url, version, onError) => {
+  if (!version || !window.caches) {
+    return loader.load(url, undefined, undefined, onError);
+  }
+  const map = new Texture();
+  keptCover(id, url, version).then((blob) => {
+    const src = URL.createObjectURL(blob);
+    imageLoader.load(src, (image) => {
+      URL.revokeObjectURL(src);
+      map.image = image;
+      map.needsUpdate = true;
+    }, undefined, () => {
+      URL.revokeObjectURL(src);
+      onError();
+    });
+  })
+    .catch(onError);
+
+  return map;
+};
+
 // A book without a title is named after its file
 const bookName = ({title, path, url}) => {
   if (title) {
@@ -272,7 +338,7 @@ const bookName = ({title, path, url}) => {
   return file.replace(/\.[a-z0-9]+$/i, "") || "Untitled";
 };
 
-export const displayBook = ({id, path, url, title, thumbnail, cover, hasCover, position, rotation, color}) => {
+export const displayBook = ({id, path, url, title, thumbnail, cover, hasCover, coverV, position, rotation, color}) => {
   title = bookName({title, path, url});
   const geometry = new BoxBufferGeometry(0.15, 0.2, 0.05);
   color = "#" + (Math.random() * 0xfffff * 1e6).toString(16).slice(0, 6);
@@ -287,7 +353,9 @@ export const displayBook = ({id, path, url, title, thumbnail, cover, hasCover, p
       ? `${location.origin}/?mode=cover&${key}`
       : `${location.href}?mode=image&path=${escape(thumbnail)}`;
     // no mipmaps: a book is a small thing on screen, and 176 mipmapped images are a lot of GPU memory
-    const map = loader.load(imgUrl, undefined, undefined, () => {
+    // (the image proxy of a thumbnail has no version: not kept)
+    const version = readOnly ? coverV : cover && cover.fetched;
+    const map = coverTexture(id, imgUrl, version, () => {
       // a cover that cannot be loaded (busy server, missing file) must not leave the book blank: draw the generated cover
       if (material) {
         material.map = _bookCoverCanvas(title, color);
@@ -340,10 +408,10 @@ const addBooks = async (scene) => {
   }
   booksGroup = new Group();
   window.booksGroup = booksGroup;
-  for (const {_id: id, path, url, title, thumbnail, cover, hasCover, position, rotation, color} of arr) {
+  for (const {_id: id, path, url, title, thumbnail, cover, hasCover, coverV, position, rotation, color} of arr) {
     // one book that cannot be drawn must not hide the others
     try {
-      displayBook({id, path, url, title, thumbnail, cover, hasCover, position, rotation, color});
+      displayBook({id, path, url, title, thumbnail, cover, hasCover, coverV, position, rotation, color});
     } catch(err) {
       console.error("Could not show the book", path || url, err);
     }
@@ -373,6 +441,85 @@ const liveServerSocket = async () => {
   });
 
   return ws;
+};
+
+// Local mode: the socket that live-server's script opens is never reopened, so from here on we look after it. A link that
+// died without a word leaves it looking open: the server is pinged, and a socket that stays silent is given up.
+const HEARTBEAT_MS = 10000;
+const SILENT_MS = 25000;
+const CONNECT_MS = 10000;
+const MAX_RECONNECT_MS = 10000;
+
+const keepConnected = (first) => {
+  const {url} = first;
+  let delay = 1000;
+
+  const reconnect = () => {
+    setTimeout(() => {
+      const socket = new WebSocket(url);
+      let dead = false;
+      let beat = null;
+      let connecting = null;
+      const drop = () => {
+        if (dead) {
+          return;
+        }
+        dead = true;
+        clearTimeout(connecting);
+        clearInterval(beat);
+        socket.close();
+        reconnect();
+      };
+      connecting = setTimeout(drop, CONNECT_MS);
+      socket.addEventListener("close", drop);
+      socket.addEventListener("open", () => {
+        if (!dead) {
+          dead = true; // from here on `watch` looks after it
+          clearTimeout(connecting);
+          // eslint-disable-next-line no-use-before-define
+          watch(socket);
+        }
+      });
+    }, delay);
+    delay = Math.min(delay * 2, MAX_RECONNECT_MS);
+  };
+
+  const watch = (socket) => {
+    let lost = false;
+    let beat = null;
+    const lose = () => {
+      if (lost) {
+        return;
+      }
+      lost = true;
+      clearInterval(beat);
+      socket.onmessage = null;
+      socket.close();
+      localUp = false;
+      // nothing will answer these any more
+      for (const [id, call] of Object.entries(callStack)) {
+        delete callStack[id];
+        call.reject(new Error("No connection to the server"));
+      }
+      connectionChanged();
+      reconnect();
+    };
+    setWS(socket);
+    delay = 1000;
+    heard = Date.now();
+    localUp = true;
+    socket.addEventListener("close", lose);
+    beat = setInterval(() => {
+      if (socket.readyState !== 1 || Date.now() - heard > SILENT_MS) {
+        lose();
+      } else {
+        socket.send("greet");
+      }
+    }, HEARTBEAT_MS);
+    connectionChanged();
+  };
+
+  watch(first);
 };
 
 export const getIntersection = (controller) => {
@@ -770,6 +917,17 @@ export const trackLocal = (write, tries = 1) => {
   saveChanged();
   write()
     .catch((err) => {
+      if (!connected()) {
+        return new Promise((resolve) => {
+          const off = onConnectionChange((up) => {
+            if (up) {
+              off();
+              trackLocal(write, tries);
+              resolve();
+            }
+          });
+        });
+      }
       if (tries >= MAX_TRIES) {
         console.error("Could not save the position:", err.message);
         failedSaves += 1;
@@ -990,6 +1148,7 @@ export const init = async (scene) => {
     });
     let wasUp = null;
     Hosts.events.onState((up) => {
+      connectionChanged();
       if (up && wasUp === false) {
         resync();
         refreshWho();
@@ -997,8 +1156,7 @@ export const init = async (scene) => {
       wasUp = up;
     });
   } else {
-    ws = await liveServerSocket();
-    setWS(ws);
+    keepConnected(await liveServerSocket());
   }
   await addBooks(scene);
 };

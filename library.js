@@ -121,7 +121,8 @@ const ALLOWED_FILES = new Set([
   "/panel.js", "/keyboard_vr.js", "/toolbox.js", "/sections_vr.js", "/selection.js", "/presence_vr.js", "/align_vr.js",
   "/undo.js", "/anchor_vr.js", "/preview_vr.js", "/preview_pages.js",
   "/hosts.html", "/hosts.js", "/hosts_page.js",
-  "/style.css", "/viewer.css", "/viewer-theme.css", "/viewer-frame.css"
+  "/style.css", "/viewer.css", "/viewer-theme.css", "/viewer-frame.css",
+  "/node_modules/qrcode-generator/dist/qrcode.js"
 ]);
 const ALLOWED_DIRS = [
   "/assets/", "/viewer-pdf/", "/viewer-epub/", "/viewer-djvu/",

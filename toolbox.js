@@ -11,7 +11,7 @@ import * as Sections from './sections_vr.js';
 import * as Keyboard from './keyboard_vr.js';
 import * as Undo from './undo.js';
 import * as Anchor from './anchor_vr.js';
-import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub, saveState, onSaveChange} from './books_vr.js';
+import {readOnly, canWrite, onWriteChange, owner, guestWrite, requestGuestWrite, isHub, saveState, onSaveChange, connected, onConnectionChange} from './books_vr.js';
 
 const WIDTH = 0.26;
 // shrinks the whole panel (buttons and text together); the layout below is drawn at full size
@@ -177,9 +177,20 @@ const draw = (g, p) => {
   const nSections = Selection.sections().length;
 
   say(g, "Toolbox", m, 66, {size: 36, color: THEME.text, weight: 700});
+  // green: the server answers. Without it moves are not saved and previews do not load
+  const up = connected();
+  const dotX = m + g.measureText("Toolbox").width + 26;
+  g.beginPath();
+  g.arc(dotX, 54, 11, 0, Math.PI * 2);
+  g.fillStyle = up ? "#4ade80" : THEME.danger;
+  g.fill();
   const count = [nBooks && `${nBooks} book${nBooks > 1 ? "s" : ""}`, nSections && `${nSections} section${nSections > 1 ? "s" : ""}`]
     .filter(Boolean).join(", ");
-  say(g, count ? `${count} selected` : "Nothing selected", W - m, 66, {align: "right", color: count ? THEME.accent : THEME.soft, size: 26});
+  if (up) {
+    say(g, count ? `${count} selected` : "Nothing selected", W - m, 66, {align: "right", color: count ? THEME.accent : THEME.soft, size: 26});
+  } else {
+    say(g, "Offline, retrying…", W - m, 66, {align: "right", color: THEME.danger, size: 26, weight: 600});
+  }
 
   say(g, "Trigger on a book", m, 124, {size: 24});
   const third = (inner - 24) / 3;
@@ -274,6 +285,7 @@ export const init = (group, {undo} = {}) => {
     anchorError = "";
     panel.render();
   });
+  onConnectionChange(() => panel.render());
   // the right to write, the owner role and the guest switch change at runtime
   onWriteChange(() => panel.render());
 };
